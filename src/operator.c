@@ -670,6 +670,21 @@ static PetscErrorCode SnapshotExternalSources(Operator *op) {
 static PetscErrorCode ApplyPetscOperator(Operator *op, PetscReal dt, Vec u_local, Vec f_global) {
   PetscFunctionBegin;
 
+#if RDY_HAVE_KOKKOS_JACOBIAN
+  // Kokkos device RHS (B1): when the SWE device context is attached and the
+  // state Vec is a Kokkos type, the whole flux + source sequence runs in
+  // device kernels (see ApplySWEPetscOperatorsKokkos); otherwise fall through
+  // to the host composite operators.
+  if (op->petsc.swe_rhs_kokkos) {
+    PetscBool applied;
+    PetscCall(ApplySWEPetscOperatorsKokkos(op, dt, u_local, f_global, &applied));
+    if (applied) {
+      PetscCall(SnapshotExternalSources(op));
+      PetscFunctionReturn(PETSC_SUCCESS);
+    }
+  }
+#endif
+
   // apply the composite PETSc flux operators
   PetscCall(PetscOperatorApply(op->petsc.flux, dt, u_local, f_global));
 

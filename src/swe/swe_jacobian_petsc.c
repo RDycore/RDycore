@@ -26,6 +26,9 @@
 
 #include "swe_roe_flux_jacobian_petsc.h"
 
+#if RDY_HAVE_KOKKOS_JACOBIAN
+#include "swe_jacobian_kokkos.h"
+#endif
 
 // Wrapper with the calling convention MatFDColoringApply expects for its
 // function: the "sctx" slot carries the TS, and the user context carries the
@@ -226,9 +229,266 @@ static PetscErrorCode CreateAnalyticJacobianCOO(RDy rdy) {
   rdy->rhs_jac_ncoo = 9 * nblocks;
   PetscCall(PetscMalloc1(rdy->rhs_jac_ncoo, &rdy->rhs_jac_coo_v));
 
+#if RDY_HAVE_KOKKOS_JACOBIAN
+  // Kokkos matrix type: build the device-assembly context (P3). The packing
+  // replays the fill loops once more, recording for every interior edge,
+  // boundary edge, and owned cell its scalar OFFSET into the values buffer,
+  // so the device kernels write in exactly the host loop's order.
+  {
+    PetscBool is_kokkos;
+    PetscCall(PetscObjectTypeCompareAny((PetscObject)rdy->rhs_jac, &is_kokkos, MATSEQAIJKOKKOS, MATMPIAIJKOKKOS, MATSEQBAIJKOKKOS, MATMPIBAIJKOKKOS, ""));
+    if (is_kokkos) {
+      SWEJacobianKokkosSetup s = {0};
+
+      PetscInt  *e_l, *e_r, *e_owned, *e_off, *e_id, *b_cell, *b_type, *b_off, *c_id, *c_owned, *c_off;
+      PetscReal *e_sn, *e_cn, *e_wl, *e_wr, *b_sn, *b_cn, *b_wl, *c_dzdx, *c_dzdy;
+      PetscInt   n_e = 0, n_b = 0, n_c = 0;
+      PetscCall(PetscMalloc4(mesh->num_internal_edges, &e_l, mesh->num_internal_edges, &e_r, mesh->num_internal_edges, &e_owned,
+                             mesh->num_internal_edges, &e_off));
+      PetscCall(PetscMalloc4(mesh->num_internal_edges, &e_sn, mesh->num_internal_edges, &e_cn, mesh->num_internal_edges, &e_wl,
+                             mesh->num_internal_edges, &e_wr));
+      PetscCall(PetscMalloc1(mesh->num_internal_edges, &e_id));  // mesh edge ids, kept for RHS Courant diagnostics
+
+      PetscCount voff = 0;
+      for (PetscInt e = 0; e < mesh->num_internal_edges; ++e) {
+        PetscInt edge_id = edges->internal_edge_ids[e];
+        PetscInt l       = edges->cell_ids[2 * edge_id];
+        PetscInt r       = edges->cell_ids[2 * edge_id + 1];
+        if (r == -1) continue;
+        PetscInt owned = (cells->is_owned[l] ? 1 : 0) | (cells->is_owned[r] ? 2 : 0);
+        if (!owned) continue;  // writes nothing: skip on device
+        PetscReal len = edges->lengths[edge_id];
+        e_id[n_e]     = edge_id;
+        e_l[n_e]      = l;
+        e_r[n_e]      = r;
+        e_owned[n_e]  = owned;
+        e_off[n_e]    = (PetscInt)voff;
+        e_sn[n_e]     = edges->sn[edge_id];
+        e_cn[n_e]     = edges->cn[edge_id];
+        e_wl[n_e]     = -len / cells->areas[l];
+        e_wr[n_e]     = len / cells->areas[r];
+        ++n_e;
+        voff += 9 * (2 * ((owned & 1) != 0) + 2 * ((owned & 2) != 0));
+      }
+
+      // flattened boundary edges + the (boundary, edge) back-map for the
+      // per-assembly Dirichlet gather
+      PetscInt total_bedges = 0;
+      for (PetscInt b = 0; b < rdy->num_boundaries; ++b) total_bedges += rdy->boundaries[b].num_edges;
+      PetscCall(PetscMalloc3(total_bedges, &b_cell, total_bedges, &b_type, total_bedges, &b_off));
+      PetscCall(PetscMalloc3(total_bedges, &b_sn, total_bedges, &b_cn, total_bedges, &b_wl));
+      PetscCall(PetscMalloc2(total_bedges, &rdy->rhs_jac_bedge_bnd, total_bedges, &rdy->rhs_jac_bedge_idx));
+      for (PetscInt b = 0; b < rdy->num_boundaries; ++b) {
+        RDyBoundary      boundary = rdy->boundaries[b];
+        RDyConditionType bc_type  = rdy->boundary_conditions[b].flow->type;
+        for (PetscInt e = 0; e < boundary.num_edges; ++e) {
+          PetscInt edge_id = boundary.edge_ids[e];
+          PetscInt l       = edges->cell_ids[2 * edge_id];
+          if (!cells->is_owned[l]) continue;
+          PetscReal len = edges->lengths[edge_id];
+          b_cell[n_b]   = l;
+          b_type[n_b]   = (bc_type == CONDITION_DIRICHLET)      ? SWE_JK_BC_DIRICHLET
+                          : (bc_type == CONDITION_REFLECTING)   ? SWE_JK_BC_REFLECTING
+                          : (bc_type == CONDITION_FREE_OUTFLOW) ? SWE_JK_BC_FREE_OUTFLOW
+                                                                : SWE_JK_BC_CRITICAL_OUTFLOW;
+          b_off[n_b]    = (PetscInt)voff;
+          b_sn[n_b]     = edges->sn[edge_id];
+          b_cn[n_b]     = edges->cn[edge_id];
+          b_wl[n_b]     = -len / cells->areas[l];
+
+          rdy->rhs_jac_bedge_bnd[n_b] = b;
+          rdy->rhs_jac_bedge_idx[n_b] = e;
+          ++n_b;
+          voff += 9;
+        }
+      }
+
+      PetscCall(PetscMalloc3(mesh->num_cells, &c_id, mesh->num_cells, &c_owned, mesh->num_cells, &c_off));
+      PetscCall(PetscMalloc2(mesh->num_cells, &c_dzdx, mesh->num_cells, &c_dzdy));
+      for (PetscInt c = 0; c < mesh->num_cells; ++c) {
+        if (!cells->is_owned[c]) continue;
+        c_id[n_c]    = c;
+        c_owned[n_c] = cells->local_to_owned[c];
+        c_off[n_c]   = (PetscInt)voff;
+        c_dzdx[n_c]  = cells->dz_dx[c];
+        c_dzdy[n_c]  = cells->dz_dy[c];
+        ++n_c;
+        voff += 9;
+      }
+      PetscCheck(voff == rdy->rhs_jac_ncoo, rdy->comm, PETSC_ERR_PLIB, "device-assembly offset replay mismatch: %" PetscCount_FMT " != %" PetscCount_FMT,
+                 voff, rdy->rhs_jac_ncoo);
+
+      PetscInt matprop_len;
+      PetscCall(VecGetLocalSize(rdy->operator->petsc.material_properties, &matprop_len));
+
+      s.n_edges         = n_e;
+      s.edge_l          = e_l;
+      s.edge_r          = e_r;
+      s.edge_owned      = e_owned;
+      s.edge_offset     = e_off;
+      s.edge_sn         = e_sn;
+      s.edge_cn         = e_cn;
+      s.edge_wl         = e_wl;
+      s.edge_wr         = e_wr;
+      s.n_bedges        = n_b;
+      s.bedge_cell      = b_cell;
+      s.bedge_type      = b_type;
+      s.bedge_offset    = b_off;
+      s.bedge_sn        = b_sn;
+      s.bedge_cn        = b_cn;
+      s.bedge_wl        = b_wl;
+      s.n_cells         = n_c;
+      s.cell_id         = c_id;
+      s.cell_owned_idx  = c_owned;
+      s.cell_offset     = c_off;
+      s.cell_dzdx       = c_dzdx;
+      s.cell_dzdy       = c_dzdy;
+      s.ncoo            = (PetscInt)rdy->rhs_jac_ncoo;
+      s.n_u_local       = 3 * mesh->num_cells;
+      s.matprop_len     = matprop_len;
+      s.matprop_stride  = NUM_MATERIAL_PROPERTIES;
+      s.matprop_manning = MATERIAL_PROPERTY_MANNINGS;
+      s.tiny_h          = rdy->config.physics.flow.tiny_h;
+      s.h_anuga         = rdy->config.physics.flow.h_anuga_regular;
+      s.friction_in_rhs = (rdy->config.physics.flow.source.method == SOURCE_EXPLICIT) ? PETSC_TRUE : PETSC_FALSE;
+
+      SWEJacobianKokkos *jk;
+      PetscCall(SWEJacobianKokkosCreate(&s, &jk));
+      PetscCall(PetscInfo(rdy->rhs_jac, "SWE analytic Jacobian: Kokkos device assembly enabled (%" PetscInt_FMT " edges, %" PetscInt_FMT " boundary edges, %" PetscInt_FMT " cells)\n", n_e, n_b, n_c));
+      rdy->rhs_jac_kokkos   = jk;
+      rdy->rhs_jac_n_bedges = n_b;
+      PetscCall(PetscCalloc1(3 * (n_b > 0 ? n_b : 1), &rdy->rhs_jac_dirichlet));
+
+      // Device RHS (B1): when the configuration matches the paths the device
+      // kernels implement (first-order Roe fluxes, explicit or ARK-IMEX
+      // sources, no HR, no sediment), build the per-owned-cell gather CSR --
+      // interior edges by ascending compact index, then boundary edges, i.e.
+      // exactly the host loops' accumulation order, so device sums are
+      // bitwise identical -- and attach the RHS bookkeeping to the operator.
+      // ApplyPetscOperator dispatches to it when the state Vec is a Kokkos
+      // type; anything else keeps the host composite operators.
+      {
+        RDyFlowSourceMethod src_method = rdy->config.physics.flow.source.method;
+
+        PetscBool rhs_ok = (rdy->config.physics.flow.mode == FLOW_SWE) && (rdy->config.physics.sediment.num_classes == 0) &&
+                           (rdy->config.physics.flow.well_balancing != WELL_BALANCING_HR) && (rdy->config.numerics.riemann == RIEMANN_ROE) &&
+                           !rdy->config.numerics.second_order && (src_method == SOURCE_EXPLICIT || src_method == SOURCE_ARK_IMEX);
+        // -swe_rhs_kokkos false keeps the host RHS with device matrices/vecs
+        // (A/B baseline: isolates the RHS delta from the linear algebra)
+        PetscBool rhs_enabled = PETSC_TRUE;
+        PetscCall(PetscOptionsGetBool(NULL, NULL, "-swe_rhs_kokkos", &rhs_enabled, NULL));
+        if (rhs_ok && rhs_enabled) {
+          // inverse map: ghosted local cell id -> owned-cell list index
+          PetscInt *cell_ci, *gstart, *gidx, *gcur;
+          PetscReal *gw;
+          PetscCall(PetscMalloc1(mesh->num_cells, &cell_ci));
+          for (PetscInt c = 0; c < mesh->num_cells; ++c) cell_ci[c] = -1;
+          for (PetscInt ci = 0; ci < n_c; ++ci) cell_ci[c_id[ci]] = ci;
+
+          PetscCall(PetscCalloc1(n_c + 1, &gstart));
+          for (PetscInt k = 0; k < n_e; ++k) {
+            if (e_owned[k] & 1) ++gstart[cell_ci[e_l[k]] + 1];
+            if (e_owned[k] & 2) ++gstart[cell_ci[e_r[k]] + 1];
+          }
+          for (PetscInt m = 0; m < n_b; ++m) ++gstart[cell_ci[b_cell[m]] + 1];
+          for (PetscInt ci = 0; ci < n_c; ++ci) gstart[ci + 1] += gstart[ci];
+          PetscInt n_gather = gstart[n_c];
+
+          PetscCall(PetscMalloc3(n_gather, &gidx, n_gather, &gw, n_c, &gcur));
+          for (PetscInt ci = 0; ci < n_c; ++ci) gcur[ci] = gstart[ci];
+          for (PetscInt k = 0; k < n_e; ++k) {
+            if (e_owned[k] & 1) {
+              PetscInt ci = cell_ci[e_l[k]];
+              gidx[gcur[ci]] = k;
+              gw[gcur[ci]]   = e_wl[k];
+              ++gcur[ci];
+            }
+            if (e_owned[k] & 2) {
+              PetscInt ci = cell_ci[e_r[k]];
+              gidx[gcur[ci]] = k;
+              gw[gcur[ci]]   = e_wr[k];
+              ++gcur[ci];
+            }
+          }
+          for (PetscInt m = 0; m < n_b; ++m) {
+            PetscInt ci = cell_ci[b_cell[m]];
+            gidx[gcur[ci]] = n_e + m;
+            gw[gcur[ci]]   = b_wl[m];
+            ++gcur[ci];
+          }
+
+          PetscInt src_len;
+          PetscCall(VecGetLocalSize(rdy->operator->petsc.external_sources, &src_len));
+
+          SWERHSKokkosSetup rs = {
+              .n_gather      = n_gather,
+              .gather_start  = gstart,
+              .gather_idx    = gidx,
+              .gather_w      = gw,
+              .source_method = (src_method == SOURCE_EXPLICIT) ? 0 : 1,
+              .src_len       = src_len,
+          };
+          PetscCall(SWEKokkosSetupRHS(jk, &rs));
+
+          SWERHSKokkosData *rk;
+          PetscCall(PetscCalloc1(1, &rk));
+          rk->kokkos    = jk;
+          rk->n_edges   = n_e;
+          rk->n_bedges  = n_b;
+          rk->edge_id   = e_id;  // ownership transferred (freed in DestroySWERHSJacobian)
+          rk->bedge_bnd = rdy->rhs_jac_bedge_bnd;
+          rk->bedge_idx = rdy->rhs_jac_bedge_idx;
+          rk->dirichlet = rdy->rhs_jac_dirichlet;
+          PetscCall(PetscCalloc1(3 * (n_b > 0 ? n_b : 1), &rk->bflux));
+          rdy->swe_rhs_kokkos                    = rk;
+          rdy->operator->petsc.swe_rhs_kokkos = rk;
+          e_id                                   = NULL;
+          PetscCall(PetscInfo(rdy->rhs_jac, "SWE PETSc RHS: Kokkos device apply enabled (%" PetscInt_FMT " gather entries)\n", n_gather));
+
+          PetscCall(PetscFree(cell_ci));
+          PetscCall(PetscFree(gstart));
+          PetscCall(PetscFree3(gidx, gw, gcur));
+        }
+      }
+
+      PetscCall(PetscFree4(e_l, e_r, e_owned, e_off));
+      PetscCall(PetscFree4(e_sn, e_cn, e_wl, e_wr));
+      PetscCall(PetscFree(e_id));
+      PetscCall(PetscFree3(b_cell, b_type, b_off));
+      PetscCall(PetscFree3(b_sn, b_cn, b_wl));
+      PetscCall(PetscFree3(c_id, c_owned, c_off));
+      PetscCall(PetscFree2(c_dzdx, c_dzdy));
+    }
+  }
+#endif
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+#if RDY_HAVE_KOKKOS_JACOBIAN
+// gather Dirichlet ghost triples into the host staging array for the
+// flattened boundary-edge list (shared by the device Jacobian assembly and
+// the device RHS). One pass: the list is grouped by boundary in boundary
+// order, exactly like the boundary-flux scatter.
+static PetscErrorCode GatherDirichletGhosts(PetscInt num_boundaries, const RDyCondition *boundary_conditions, Vec *boundary_values,
+                                            PetscInt n_bedges, const PetscInt *bedge_bnd, const PetscInt *bedge_idx, PetscScalar *dirichlet) {
+  PetscInt k = 0;
+  PetscFunctionBegin;
+  for (PetscInt b = 0; b < num_boundaries; ++b) {
+    if (boundary_conditions[b].flow->type != CONDITION_DIRICHLET) {
+      while (k < n_bedges && bedge_bnd[k] == b) ++k;
+      continue;
+    }
+    const PetscScalar *bv_ptr;
+    PetscCall(VecGetArrayRead(boundary_values[b], &bv_ptr));
+    for (; k < n_bedges && bedge_bnd[k] == b; ++k) {
+      PetscInt e = bedge_idx[k];
+      for (PetscInt m = 0; m < 3; ++m) dirichlet[3 * k + m] = bv_ptr[3 * e + m];
+    }
+    PetscCall(VecRestoreArrayRead(boundary_values[b], &bv_ptr));
+  }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+#endif
 
 // TSRHSJacobianFn implementing numerics.jacobian: analytic -- assembles the
 // block-sparse Jacobian from closed-form per-edge flux blocks and per-cell
@@ -263,6 +523,37 @@ static PetscErrorCode SWERHSJacobianAnalytic(TS ts, PetscReal t, Vec u_global, M
   PetscCall(DMGlobalToLocalBegin(rdy->dm, u_global, INSERT_VALUES, u_local));
   PetscCall(DMGlobalToLocalEnd(rdy->dm, u_global, INSERT_VALUES, u_local));
 
+#if RDY_HAVE_KOKKOS_JACOBIAN
+  // device assembly (P3): the kernels fill the COO values buffer on device
+  // (kokkos vec types hand over device pointers with no transfer; host
+  // pointers are staged) and MatSetValuesCOO consumes the device pointer.
+  // Only the Dirichlet ghost states cross to the host staging buffer.
+  if (rdy->rhs_jac_kokkos) {
+    PetscCall(PetscInfo(P, "SWE analytic Jacobian: device assembly\n"));
+    const PetscScalar *u_dev, *mp_ptr, *v_dev;
+    PetscMemType       u_memtype, mp_memtype;
+    PetscObjectState   mp_state;
+    PetscCall(VecGetArrayReadAndMemType(u_local, &u_dev, &u_memtype));
+    PetscCall(VecGetArrayReadAndMemType(rdy->operator->petsc.material_properties, &mp_ptr, &mp_memtype));
+    PetscCall(PetscObjectStateGet((PetscObject)rdy->operator->petsc.material_properties, &mp_state));
+
+    PetscCall(GatherDirichletGhosts(rdy->num_boundaries, rdy->boundary_conditions, rdy->operator->petsc.boundary_values, rdy->rhs_jac_n_bedges,
+                                    rdy->rhs_jac_bedge_bnd, rdy->rhs_jac_bedge_idx, rdy->rhs_jac_dirichlet));
+
+    PetscCall(SWEJacobianKokkosAssemble(rdy->rhs_jac_kokkos, u_dev, u_memtype, mp_ptr, mp_memtype, mp_state, rdy->rhs_jac_dirichlet, &v_dev));
+
+    PetscCall(VecRestoreArrayReadAndMemType(rdy->operator->petsc.material_properties, &mp_ptr));
+    PetscCall(VecRestoreArrayReadAndMemType(u_local, &u_dev));
+    PetscCall(DMRestoreLocalVector(rdy->dm, &u_local));
+
+    PetscCall(MatSetValuesCOO(P, v_dev, INSERT_VALUES));
+    if (J != P) {
+      PetscCall(MatAssemblyBegin(J, MAT_FINAL_ASSEMBLY));
+      PetscCall(MatAssemblyEnd(J, MAT_FINAL_ASSEMBLY));
+    }
+    PetscFunctionReturn(PETSC_SUCCESS);
+  }
+#endif
 
   const PetscScalar *u_ptr;
   PetscCall(VecGetArrayRead(u_local, &u_ptr));
@@ -457,6 +748,117 @@ static PetscErrorCode SWERHSJacobianAnalytic(TS ts, PetscReal t, Vec u_global, M
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+#if RDY_HAVE_KOKKOS_JACOBIAN
+/// Device (Kokkos) application of the composite SWE PETSc operators (B1).
+/// Mirrors ApplyPetscOperator's sequence -- flux operators, flux-divergence
+/// snapshot, source operator -- with the physics in the device kernels of
+/// swe_jacobian_kokkos.kokkos.cxx, which reuse the Jacobian context's
+/// geometry. Engages only when the state Vec is a Kokkos type (so its arrays
+/// live in Kokkos memory space); otherwise sets *applied = PETSC_FALSE and
+/// the caller falls back to the host composite operators.
+PetscErrorCode ApplySWEPetscOperatorsKokkos(Operator *op, PetscReal dt, Vec u_local, Vec f_global, PetscBool *applied) {
+  SWERHSKokkosData *rk = op->petsc.swe_rhs_kokkos;
+
+  PetscFunctionBegin;
+  *applied = PETSC_FALSE;
+  PetscBool is_kokkos;
+  PetscCall(PetscObjectTypeCompareAny((PetscObject)u_local, &is_kokkos, VECKOKKOS, VECSEQKOKKOS, VECMPIKOKKOS, ""));
+  if (!is_kokkos) PetscFunctionReturn(PETSC_SUCCESS);
+
+  if (!rk->announced) {
+    PetscCall(PetscInfo(f_global, "SWE PETSc RHS: device apply (%" PetscInt_FMT " interior edges, %" PetscInt_FMT " boundary edges)\n", rk->n_edges,
+                        rk->n_bedges));
+    rk->announced = PETSC_TRUE;
+  }
+
+  // gather Dirichlet ghost triples for the flattened boundary-edge list (the
+  // same staging the Jacobian assembly uses)
+  PetscCall(GatherDirichletGhosts(op->num_boundaries, op->boundary_conditions, op->petsc.boundary_values, rk->n_bedges, rk->bedge_bnd,
+                                  rk->bedge_idx, rk->dirichlet));
+
+  //------------------
+  // Flux Calculation
+  //------------------
+
+  const PetscScalar *u_dev;
+  PetscScalar       *f_dev;
+  PetscReal          cfac_max;
+  PetscInt           cfac_loc;
+  PetscCall(VecGetArrayReadAndMemType(u_local, &u_dev, NULL));
+  PetscCall(VecGetArrayWriteAndMemType(f_global, &f_dev, NULL));
+  PetscCall(SWEKokkosApplyFlux(rk->kokkos, u_dev, rk->dirichlet, f_dev, rk->bflux, &cfac_max, &cfac_loc));
+  PetscCall(VecRestoreArrayWriteAndMemType(f_global, &f_dev));
+
+  // Courant diagnostics (the host loops update these inline; same semantics)
+  if (cfac_loc >= 0) {
+    PetscReal                 cnum = cfac_max * dt;
+    CourantNumberDiagnostics *cd   = &op->diagnostics.courant_number;
+    if (cnum > cd->max_courant_num) {
+      RDyEdges *edges = &op->mesh->edges;
+      RDyCells *cells = &op->mesh->cells;
+      PetscInt  edge_id, global_cell_id;
+      if (cfac_loc < rk->n_edges) {
+        edge_id    = rk->edge_id[cfac_loc];
+        PetscInt l = edges->cell_ids[2 * edge_id], r = edges->cell_ids[2 * edge_id + 1];
+        global_cell_id = (cells->areas[l] < cells->areas[r]) ? cells->global_ids[l] : cells->global_ids[r];
+      } else {
+        PetscInt m     = cfac_loc - rk->n_edges;
+        edge_id        = op->boundaries[rk->bedge_bnd[m]].edge_ids[rk->bedge_idx[m]];
+        global_cell_id = cells->global_ids[edges->cell_ids[2 * edge_id]];
+      }
+      cd->max_courant_num = cnum;
+      cd->global_edge_id  = edges->global_ids[edge_id];
+      cd->global_cell_id  = global_cell_id;
+    }
+  }
+
+  // scatter the raw boundary fluxes into the per-boundary vecs (owned edges;
+  // non-owned entries are never read downstream) and accumulate, mirroring
+  // ApplyBoundaryFlux
+  {
+    PetscInt k = 0;
+    for (PetscInt b = 0; b < op->num_boundaries; ++b) {
+      if (rk->n_bedges) {
+        PetscScalar *bf_ptr;
+        PetscCall(VecGetArray(op->petsc.boundary_fluxes[b], &bf_ptr));
+        for (; k < rk->n_bedges && rk->bedge_bnd[k] == b; ++k) {
+          PetscInt e = rk->bedge_idx[k];
+          for (PetscInt m = 0; m < 3; ++m) bf_ptr[3 * e + m] = rk->bflux[3 * k + m];
+        }
+        PetscCall(VecRestoreArray(op->petsc.boundary_fluxes[b], &bf_ptr));
+      }
+      PetscCall(VecAXPY(op->petsc.boundary_fluxes_accum[b], dt, op->petsc.boundary_fluxes[b]));
+    }
+  }
+
+  // flux-divergence snapshot for the source operator (device-to-device copy)
+  PetscCall(VecCopy(f_global, op->flux_divergence));
+
+  //--------------------
+  // Source Calculation
+  //--------------------
+
+  PetscObjectState mp_state, src_state;
+  PetscCall(PetscObjectStateGet((PetscObject)op->petsc.material_properties, &mp_state));
+  PetscCall(PetscObjectStateGet((PetscObject)op->petsc.external_sources, &src_state));
+
+  const PetscScalar *mp_ptr, *src_ptr;
+  PetscScalar       *f_rw, *pv_dev;
+  PetscCall(VecGetArrayRead(op->petsc.material_properties, &mp_ptr));
+  PetscCall(VecGetArrayRead(op->petsc.external_sources, &src_ptr));
+  PetscCall(VecGetArrayAndMemType(f_global, &f_rw, NULL));
+  PetscCall(VecGetArrayWriteAndMemType(op->primitive_variables, &pv_dev, NULL));
+  PetscCall(SWEKokkosApplySource(rk->kokkos, u_dev, mp_ptr, mp_state, src_ptr, src_state, f_rw, pv_dev));
+  PetscCall(VecRestoreArrayWriteAndMemType(op->primitive_variables, &pv_dev));
+  PetscCall(VecRestoreArrayAndMemType(f_global, &f_rw));
+  PetscCall(VecRestoreArrayRead(op->petsc.external_sources, &src_ptr));
+  PetscCall(VecRestoreArrayRead(op->petsc.material_properties, &mp_ptr));
+  PetscCall(VecRestoreArrayReadAndMemType(u_local, &u_dev));
+
+  *applied = PETSC_TRUE;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+#endif
 
 // TSRHSJacobianPFn: dF/dp for p = per-cell Manning n. Only the explicit drag
 // term depends on n (tb* proportional to n^2; see SWEFrictionDN for both the
@@ -472,6 +874,28 @@ static PetscErrorCode SWERHSJacobianP(TS ts, PetscReal t, Vec u_global, Mat Jacp
   const PetscReal tiny_h  = rdy->config.physics.flow.tiny_h;
   const PetscReal h_anuga = rdy->config.physics.flow.h_anuga_regular;
 
+#if RDY_HAVE_KOKKOS_JACOBIAN
+  // device path: values computed in a kernel over owned cells and set with
+  // MatSetValuesCOO (the COO-preallocated aijkokkos Jacp), so neither the
+  // state nor the adjoint's Jacp^T applies round-trip through the host
+  if (rdy->rhs_jac_kokkos) {
+    const PetscScalar *u_dev;
+    PetscMemType       u_memtype;
+    PetscCall(VecGetArrayReadAndMemType(u_global, &u_dev, &u_memtype));
+    if (PetscMemTypeDevice(u_memtype)) {
+      const PetscScalar *mp_ptr, *vals;
+      PetscObjectState   mp_state;
+      PetscCall(VecGetArrayRead(rdy->operator->petsc.material_properties, &mp_ptr));
+      PetscCall(PetscObjectStateGet((PetscObject)rdy->operator->petsc.material_properties, &mp_state));
+      PetscCall(SWEKokkosJacobianP(rdy->rhs_jac_kokkos, u_dev, mp_ptr, mp_state, &vals));
+      PetscCall(VecRestoreArrayRead(rdy->operator->petsc.material_properties, &mp_ptr));
+      PetscCall(VecRestoreArrayReadAndMemType(u_global, &u_dev));
+      PetscCall(MatSetValuesCOO(Jacp, vals, INSERT_VALUES));
+      PetscFunctionReturn(PETSC_SUCCESS);
+    }
+    PetscCall(VecRestoreArrayReadAndMemType(u_global, &u_dev));
+  }
+#endif
 
   PetscCall(MatZeroEntries(Jacp));
 
@@ -836,6 +1260,30 @@ PetscErrorCode RegisterSWERHSJacobian(RDy rdy) {
     PetscInt n_local;
     PetscCall(VecGetLocalSize(rdy->u_global, &n_local));
     PetscInt num_owned = n_local / 3;
+#if RDY_HAVE_KOKKOS_JACOBIAN
+    if (rdy->rhs_jac_kokkos) {
+      // device-assembly configs get a COO-preallocated aijkokkos Jacp so the
+      // adjoint's per-step dF/dn assembly and Jacp^T applies stay on device
+      // (structural pattern: momentum rows (3o+1, 3o+2) x parameter column o)
+      PetscInt rstart, cstart, *coo_i, *coo_j;
+      PetscCallMPI(MPI_Scan(&n_local, &rstart, 1, MPIU_INT, MPI_SUM, rdy->comm));
+      PetscCallMPI(MPI_Scan(&num_owned, &cstart, 1, MPIU_INT, MPI_SUM, rdy->comm));
+      rstart -= n_local;
+      cstart -= num_owned;
+      PetscCall(MatCreate(rdy->comm, &rdy->rhs_jac_p));
+      PetscCall(MatSetSizes(rdy->rhs_jac_p, n_local, num_owned, PETSC_DETERMINE, PETSC_DETERMINE));
+      PetscCall(MatSetType(rdy->rhs_jac_p, MATAIJKOKKOS));
+      PetscCall(PetscMalloc2(2 * num_owned, &coo_i, 2 * num_owned, &coo_j));
+      for (PetscInt o = 0; o < num_owned; ++o) {
+        coo_i[2 * o]     = rstart + 3 * o + 1;
+        coo_i[2 * o + 1] = rstart + 3 * o + 2;
+        coo_j[2 * o]     = cstart + o;
+        coo_j[2 * o + 1] = cstart + o;
+      }
+      PetscCall(MatSetPreallocationCOO(rdy->rhs_jac_p, 2 * num_owned, coo_i, coo_j));
+      PetscCall(PetscFree2(coo_i, coo_j));
+    } else
+#endif
     {
       PetscCall(CreateSWEParameterJacobian(rdy, n_local, num_owned, &rdy->rhs_jac_p));
     }
@@ -851,6 +1299,23 @@ PetscErrorCode DestroySWERHSJacobian(RDy rdy) {
   if (rdy->rhs_jac_fd_coloring) PetscCall(MatFDColoringDestroy(&rdy->rhs_jac_fd_coloring));
   if (rdy->rhs_jac) PetscCall(MatDestroy(&rdy->rhs_jac));
   if (rdy->rhs_jac_coo_v) PetscCall(PetscFree(rdy->rhs_jac_coo_v));
+#if RDY_HAVE_KOKKOS_JACOBIAN
+  if (rdy->rhs_jac_kokkos) {
+    SWEJacobianKokkos *jk = rdy->rhs_jac_kokkos;
+    PetscCall(SWEJacobianKokkosDestroy(&jk));
+    rdy->rhs_jac_kokkos = NULL;
+    PetscCall(PetscFree2(rdy->rhs_jac_bedge_bnd, rdy->rhs_jac_bedge_idx));
+    PetscCall(PetscFree(rdy->rhs_jac_dirichlet));
+  }
+  if (rdy->swe_rhs_kokkos) {
+    SWERHSKokkosData *rk = rdy->swe_rhs_kokkos;
+    PetscCall(PetscFree(rk->edge_id));
+    PetscCall(PetscFree(rk->bflux));
+    PetscCall(PetscFree(rk));
+    rdy->swe_rhs_kokkos = NULL;
+    if (rdy->operator) rdy->operator->petsc.swe_rhs_kokkos = NULL;
+  }
+#endif
   if (rdy->rhs_jac_p) PetscCall(MatDestroy(&rdy->rhs_jac_p));
   if (rdy->imex_ijac) PetscCall(MatDestroy(&rdy->imex_ijac));
   if (rdy->imex_jacp_rhs) PetscCall(MatDestroy(&rdy->imex_jacp_rhs));
