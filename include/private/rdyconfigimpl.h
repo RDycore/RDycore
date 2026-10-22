@@ -53,6 +53,7 @@ typedef enum {
   SOURCE_SEMI_IMPLICIT = 0,  // semi-implicit treatment
   SOURCE_IMPLICIT_XQ2018,    // implicit treatment using Xilin and Qiuhua (2018)
   SOURCE_ARK_IMEX,           // fully implicit treatment via ARK-IMEX method
+  SOURCE_EXPLICIT,           // plain explicit treatment (dt-free RHS; required on the adjoint/Jacobian path)
 } RDyFlowSourceMethod;
 
 typedef enum {
