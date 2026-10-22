@@ -122,6 +122,13 @@ typedef enum {
   RIEMANN_HLLC         // Harten, Lax, van Leer Contact solver
 } RDyNumericsRiemann;
 
+// RHS Jacobian assembly methods (for adjoint sensitivity and implicit stepping)
+typedef enum {
+  JACOBIAN_NONE = 0,  // no Jacobian (default) -- explicit stepping only
+  JACOBIAN_FD,        // finite-difference coloring Jacobian (verification baseline)
+  JACOBIAN_ANALYTIC   // assembled analytic Jacobian
+} RDyNumericsJacobian;
+
 // all numerics parmeters
 typedef struct {
   RDyNumericsSpatial  spatial;
@@ -130,6 +137,7 @@ typedef struct {
   PetscBool           second_order;  // enable MUSCL second-order reconstruction
   PetscBool           no_limiter;    // (deprecated) disable the slope limiter; equivalent to limiter = none
   RDyLimiterType      limiter;       // MUSCL slope limiter (default minmod when second_order is set)
+  RDyNumericsJacobian jacobian;      // RHS Jacobian assembly method (default: none)
 } RDyNumericsSection;
 
 // ------------

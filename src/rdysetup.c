@@ -6,6 +6,7 @@
 #include <private/rdycoreimpl.h>
 #include <private/rdydmimpl.h>
 #include <private/rdyoperatorimpl.h>
+#include <private/rdysweimpl.h>
 #include <rdycore.h>
 #include <stdio.h>      // for getchar()
 #include <sys/types.h>  // for getpid()
@@ -1211,6 +1212,7 @@ PetscErrorCode InitSolver(RDy rdy) {
 
   PetscCheck(rdy->config.physics.flow.mode == FLOW_SWE, rdy->comm, PETSC_ERR_USER, "Only the 'swe' flow mode is currently supported.");
   PetscCall(TSSetRHSFunction(rdy->ts, rdy->rhs, OperatorRHSFunction, rdy));
+  if (rdy->config.numerics.jacobian != JACOBIAN_NONE) PetscCall(RegisterSWERHSJacobian(rdy));
 
   if (!rdy->config.time.adaptive.enable) {
     PetscCall(TSSetMaxSteps(rdy->ts, rdy->config.time.stop_n));

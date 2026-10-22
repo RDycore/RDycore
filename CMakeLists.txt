@@ -48,6 +48,18 @@ link_directories(${PETSc_LIBRARY_DIRS})
 list(APPEND CMAKE_BUILD_RPATH ${PETSC_DIR}/${PETSC_ARCH}/lib)
 list(APPEND CMAKE_INSTALL_RPATH ${PETSC_DIR}/${PETSC_ARCH}/lib)
 
+# Detect the blocked-COO assembly API for BAIJ matrices (MatCOOUseBlockIndices,
+# provided by the petsc-claude fork; absent in upstream PETSc) by inspecting
+# petscmat.h, the same way we inspect petscconf.h below.
+file(READ "${PETSC_DIR}/include/petscmat.h" petscmat_h)
+string(FIND "${petscmat_h}" "MatCOOUseBlockIndices" coo_block_index)
+if (coo_block_index EQUAL -1)
+  set(RDY_HAVE_MAT_COO_BLOCK_INDICES 0)
+else()
+  message(STATUS "PETSc provides MatCOOUseBlockIndices (blocked COO assembly for BAIJ)")
+  set(RDY_HAVE_MAT_COO_BLOCK_INDICES 1)
+endif()
+
 # CEED
 pkg_check_modules(CEED REQUIRED IMPORTED_TARGET ceed)
 include_directories(${CEED_INCLUDE_DIRS})

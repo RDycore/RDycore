@@ -135,6 +135,13 @@ static const cyaml_strval_t numerics_limiter_types[] = {
     {"van_leer", LIMITER_VANLEER},
 };
 
+// mapping of strings to numerics RHS Jacobian methods
+static const cyaml_strval_t numerics_jacobian_types[] = {
+    {"none",     JACOBIAN_NONE    },
+    {"fd",       JACOBIAN_FD      },
+    {"analytic", JACOBIAN_ANALYTIC},
+};
+
 // mapping of numerics fields to members of RDyNumericsSection
 static const cyaml_schema_field_t numerics_fields_schema[] = {
     CYAML_FIELD_ENUM("spatial", CYAML_FLAG_DEFAULT, RDyNumericsSection, spatial, numerics_spatial_types, CYAML_ARRAY_LEN(numerics_spatial_types)),
@@ -143,6 +150,7 @@ static const cyaml_schema_field_t numerics_fields_schema[] = {
     CYAML_FIELD_BOOL("second_order", CYAML_FLAG_OPTIONAL, RDyNumericsSection, second_order),
     CYAML_FIELD_BOOL("no_limiter", CYAML_FLAG_OPTIONAL, RDyNumericsSection, no_limiter),
     CYAML_FIELD_ENUM("limiter", CYAML_FLAG_OPTIONAL, RDyNumericsSection, limiter, numerics_limiter_types, CYAML_ARRAY_LEN(numerics_limiter_types)),
+    CYAML_FIELD_ENUM("jacobian", CYAML_FLAG_OPTIONAL, RDyNumericsSection, jacobian, numerics_jacobian_types, CYAML_ARRAY_LEN(numerics_jacobian_types)),
     CYAML_FIELD_END
 };
 
