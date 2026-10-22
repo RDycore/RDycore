@@ -117,9 +117,10 @@ static const cyaml_strval_t numerics_spatial_types[] = {
 
 // mapping of strings to numerics temporal types
 static const cyaml_strval_t numerics_temporal_types[] = {
-    {"euler",  TEMPORAL_EULER },
-    {"rk4",    TEMPORAL_RK4   },
-    {"beuler", TEMPORAL_BEULER},
+    {"euler",   TEMPORAL_EULER   },
+    {"rk4",     TEMPORAL_RK4     },
+    {"beuler",  TEMPORAL_BEULER  },
+    {"arkimex", TEMPORAL_ARK_IMEX},
 };
 
 // mapping of strings to numerics riemann solver types
@@ -945,7 +946,12 @@ static PetscErrorCode ValidateConfig(MPI_Comm comm, RDyConfig *config, PetscBool
     PetscCheck(PETSC_FALSE, comm, PETSC_ERR_USER, "Only the finite volume spatial method (FV) is currently implemented.");
   }
   if (config->numerics.temporal == TEMPORAL_BEULER) {
-    PetscCheck(PETSC_FALSE, comm, PETSC_ERR_USER, "The backward euler temporal method (BEULER) is not implemented.");
+    // implicit stepping solves G(u) = u - u_n - dt f(u) with SNES, which
+    // needs the assembled RHS Jacobian (and a dt-free RHS: explicit source)
+    PetscCheck(config->numerics.jacobian != JACOBIAN_NONE, comm, PETSC_ERR_USER,
+               "The backward euler temporal method (BEULER) requires numerics.jacobian: analytic (or fd)");
+    PetscCheck(config->physics.flow.source.method == SOURCE_EXPLICIT, comm, PETSC_ERR_USER,
+               "The backward euler temporal method (BEULER) requires physics.flow.source.method: explicit");
   }
   if (config->numerics.riemann != RIEMANN_ROE && config->numerics.riemann != RIEMANN_UPWIND_ROE) {
     PetscCheck(PETSC_FALSE, comm, PETSC_ERR_USER,
