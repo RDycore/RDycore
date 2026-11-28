@@ -1015,6 +1015,7 @@ typedef struct {
   RDyMesh             *mesh;
   PetscReal            tiny_h;
   PetscReal            h_anuga_regular;
+  PetscReal            h_wet;         // dry band (tiny_h, h_wet) on reconstructed depths; <= tiny_h: off
   PetscReal           *zc;            // bed elevation per cell (local indexing)
   RiemannStateData     left_states;   // reconstructed "left" states on interior edges
   RiemannStateData     right_states;  // reconstructed "right" states on interior edges
@@ -1103,6 +1104,16 @@ static PetscErrorCode ApplyInteriorFluxHR(void *context, PetscOperatorFields fie
       break;
     default:
       PetscCheck(PETSC_FALSE, comm, PETSC_ERR_USER, "Unsupported Riemann solver");
+  }
+
+  // continuous dry switch: on edges with a reconstructed depth in the dry band, blend the Roe flux
+  if (op->h_wet > tiny_h) {
+    for (PetscInt e = 0; e < mesh->num_internal_edges; e++) {
+      PetscReal hl = datal->h[e], hr = datar->h[e];
+      if (!(hl < op->h_wet || hr < op->h_wet) || !(hl > tiny_h || hr > tiny_h)) continue;
+      PetscCall(ComputeSWERoeFluxBlendedPointwise(hl, datal->u[e], datal->v[e], hr, datar->u[e], datar->v[e], sn_vec_int[e], cn_vec_int[e], tiny_h,
+                                                  op->h_wet, &flux_vec_int[3 * e], &amax_vec_int[e]));
+    }
   }
 
   // accumulate fluxes + pressure correction
@@ -1212,6 +1223,7 @@ PetscErrorCode CreatePetscSWEInteriorFluxHROperator(RDyMesh *mesh, const RDyConf
       .diagnostics     = diagnostics,
       .tiny_h          = config.physics.flow.tiny_h,
       .h_anuga_regular = config.physics.flow.h_anuga_regular,
+      .h_wet           = config.physics.flow.hr_h_wet,
   };
 
   // allocate Riemann data structures

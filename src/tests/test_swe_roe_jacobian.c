@@ -290,6 +290,7 @@ static void TestBoundaryJacobianVsFD(void **state) {
 // augmented Roe bed-source limiting used by the edge-scheme tests (0 none, 2 dt-free clamp)
 static CeedInt    augroe_positivity = 0;
 static CeedScalar augroe_h_wet      = 0.0;  // dry band of the blended augmented Roe flux (0: off)
+static CeedScalar hr_h_wet          = 0.0;  // dry band of the blended HR Roe flux (0: off)
 
 static void EdgeFluxesFromQFunction(int scheme, SWEState qL, SWEState qR, PetscReal zL, PetscReal zR, PetscReal sn, PetscReal cn, PetscReal h_anuga,
                                     PetscReal GL[3], PetscReal GR[3]) {
@@ -299,7 +300,8 @@ static void EdgeFluxesFromQFunction(int scheme, SWEState qL, SWEState qR, PetscR
                                 .gravity           = G,
                                 .xq2018_threshold  = 0.0,
                                 .augroe_positivity = augroe_positivity,
-                                .augroe_h_wet      = augroe_h_wet};
+                                .augroe_h_wet      = augroe_h_wet,
+                                .hr_h_wet          = hr_h_wet};
   CeedScalar         geom[6] = {sn, cn, -1.0, 1.0, zL, zR};
   CeedScalar         ql[3] = {qL.h, qL.hu, qL.hv}, qr[3] = {qR.h, qR.hu, qR.hv};
   CeedScalar         cl[3], cr[3], fl[3], cnum[2];
@@ -315,7 +317,7 @@ static void EdgeFluxesFromQFunction(int scheme, SWEState qL, SWEState qR, PetscR
 
 static void EdgeJacobian(int scheme, SWEState qL, SWEState qR, PetscReal zL, PetscReal zR, PetscReal sn, PetscReal cn, PetscReal h_anuga,
                          PetscReal GL[3], PetscReal GR[3], PetscReal J[4][3][3]) {
-  if (scheme == 1) SWEEdgeFluxJacobian_HydroRecon(G, TINY_H, h_anuga, qL, qR, zL, zR, sn, cn, 0, GL, GR, J);
+  if (scheme == 1) SWEEdgeFluxJacobian_HydroRecon(G, TINY_H, h_anuga, qL, qR, zL, zR, sn, cn, 0, hr_h_wet, GL, GR, J);
   else SWEEdgeFluxJacobian_AugmentedRoe(G, TINY_H, h_anuga, qL, qR, zL, zR, sn, cn, augroe_positivity, augroe_h_wet, GL, GR, J);
 }
 
@@ -498,7 +500,7 @@ static void TestHydroReconFlatBedIsRoe(void **state) {
     RandomWetState(&qR);
     PetscReal theta = RandRange(0.0, 2.0 * PETSC_PI), sn = sin(theta), cn = cos(theta), z = RandRange(-1.0, 1.0);
     PetscReal GL[3], GR[3], J[4][3][3], GL0[3], GR0[3], J0[4][3][3];
-    SWEEdgeFluxJacobian_HydroRecon(G, TINY_H, 0.0, qL, qR, z, z, sn, cn, 0, GL, GR, J);
+    SWEEdgeFluxJacobian_HydroRecon(G, TINY_H, 0.0, qL, qR, z, z, sn, cn, 0, 0.0, GL, GR, J);
     SWEEdgeFluxJacobian_Roe(G, TINY_H, 0.0, qL, qR, sn, cn, GL0, GR0, J0);
     for (int k = 0; k < 4; k++)
       for (int i = 0; i < 3; i++)
@@ -509,16 +511,21 @@ static void TestHydroReconFlatBedIsRoe(void **state) {
 // PETSc twin of the HR edge (ApplyInteriorFluxHR in swe_petsc.c): the cell velocities go
 // straight to the PETSc Roe solver; G_K = F + (g/2)(h_K^2 - h*_K^2)(0, cn, sn)
 static void HydroReconFluxesPetsc(SWEState qL, SWEState qR, PetscReal zL, PetscReal zR, PetscReal sn, PetscReal cn, PetscReal h_anuga,
-                                  PetscReal GL[3], PetscReal GR[3]) {
+                                  PetscReal h_wet, PetscReal GL[3], PetscReal GR[3]) {
   PetscReal z_max = fmax(zL, zR), hLr = fmax(0.0, qL.h + zL - z_max), hRr = fmax(0.0, qR.h + zR - z_max);
   PetscReal dL = qL.h * qL.h + h_anuga * h_anuga, dR = qR.h * qR.h + h_anuga * h_anuga;
   PetscReal uL = (qL.h > TINY_H) ? qL.hu * qL.h / dL : 0.0, vL = (qL.h > TINY_H) ? qL.hv * qL.h / dL : 0.0;
   PetscReal uR = (qR.h > TINY_H) ? qR.hu * qR.h / dR : 0.0, vR = (qR.h > TINY_H) ? qR.hv * qR.h / dR : 0.0;
   PetscReal F[3] = {0.0, 0.0, 0.0};
   if (hLr > TINY_H || hRr > TINY_H) {
-    PetscReal        h_l = hLr, h_r = hRr, hu0 = 0.0, amax;
-    RiemannStateData L = {1, &h_l, &hu0, &hu0, &uL, &vL}, R = {1, &h_r, &hu0, &hu0, &uR, &vR};
-    ComputeSWERoeFlux(&L, &R, &sn, &cn, F, &amax);
+    PetscReal amax;
+    if (h_wet > TINY_H) {
+      ComputeSWERoeFluxBlendedPointwise(hLr, uL, vL, hRr, uR, vR, sn, cn, TINY_H, h_wet, F, &amax);
+    } else {
+      PetscReal        h_l = hLr, h_r = hRr, hu0 = 0.0;
+      RiemannStateData L = {1, &h_l, &hu0, &hu0, &uL, &vL}, R = {1, &h_r, &hu0, &hu0, &uR, &vR};
+      ComputeSWERoeFlux(&L, &R, &sn, &cn, F, &amax);
+    }
   }
   PetscReal cL = 0.5 * G * (qL.h * qL.h - hLr * hLr), cR = 0.5 * G * (qR.h * qR.h - hRr * hRr);
   GL[0] = F[0];
@@ -529,20 +536,21 @@ static void HydroReconFluxesPetsc(SWEState qL, SWEState qR, PetscReal zL, PetscR
   GR[2] = F[2] + cR * sn;
 }
 
-// HR with h_anuga > 0: the velocity_input = 1 Jacobian matches the PETSc HR residual
-static void TestHydroReconPetscVariantVsFD(void **state) {
-  const PetscReal h_anuga = 0.05;
-  int             checked = 0, total = 0;
+// Checks the velocity_input = 1 HR Jacobian (dry band h_wet; 0: off) against the PETSc HR residual.
+// band_states: put the left surface just above the right bed so that h*_L lies in (tiny_h, h_wet).
+static void CheckHydroReconPetscVariantVsFD(PetscReal h_anuga, PetscReal h_wet, PetscBool band_states) {
+  int checked = 0, total = 0;
   for (int trial = 0; trial < 300; trial++) {
     SWEState qL, qR;
     RandomWetState(&qL);
     RandomWetState(&qR);
     PetscReal zL = RandRange(-0.5, 0.5), zR = RandRange(-0.5, 0.5);
-    if (trial % 9 == 0) qR = (SWEState){0.0, 0.0, 0.0};
+    if (band_states) zR = zL + qL.h - TINY_H - RandRange(0.0, 1.2) * (h_wet - TINY_H);
+    else if (trial % 9 == 0) qR = (SWEState){0.0, 0.0, 0.0};
     PetscReal theta = RandRange(0.0, 2.0 * PETSC_PI), sn = sin(theta), cn = cos(theta);
     PetscReal GL[3], GR[3], GL0[3], GR0[3], J[4][3][3];
-    SWEEdgeFluxJacobian_HydroRecon(G, TINY_H, h_anuga, qL, qR, zL, zR, sn, cn, 1, GL, GR, J);
-    HydroReconFluxesPetsc(qL, qR, zL, zR, sn, cn, h_anuga, GL0, GR0);
+    SWEEdgeFluxJacobian_HydroRecon(G, TINY_H, h_anuga, qL, qR, zL, zR, sn, cn, 1, h_wet, GL, GR, J);
+    HydroReconFluxesPetsc(qL, qR, zL, zR, sn, cn, h_anuga, h_wet, GL0, GR0);
     for (int i = 0; i < 3; i++)
       assert_true(fabs(GL[i] - GL0[i]) <= 1e-12 * fmax(1.0, fabs(GL0[i])) && fabs(GR[i] - GR0[i]) <= 1e-12 * fmax(1.0, fabs(GR0[i])));
     for (PetscInt side = 0; side < 2; side++) {
@@ -553,8 +561,8 @@ static void TestHydroReconPetscVariantVsFD(void **state) {
         SetComp(&qp, k, x + eps);
         SetComp(&qm, k, x - eps);
         PetscReal GLp[3], GRp[3], GLm[3], GRm[3];
-        HydroReconFluxesPetsc(side ? qL : qp, side ? qp : qR, zL, zR, sn, cn, h_anuga, GLp, GRp);
-        HydroReconFluxesPetsc(side ? qL : qm, side ? qm : qR, zL, zR, sn, cn, h_anuga, GLm, GRm);
+        HydroReconFluxesPetsc(side ? qL : qp, side ? qp : qR, zL, zR, sn, cn, h_anuga, h_wet, GLp, GRp);
+        HydroReconFluxesPetsc(side ? qL : qm, side ? qm : qR, zL, zR, sn, cn, h_anuga, h_wet, GLm, GRm);
         PetscBool kink = PETSC_FALSE;
         for (int i = 0; i < 3; i++) {
           if (fabs((GLp[i] - GL0[i]) - (GL0[i] - GLm[i])) / eps > 1e-4 * fmax(1.0, fabs((GLp[i] - GL0[i]) / eps))) kink = PETSC_TRUE;
@@ -572,8 +580,17 @@ static void TestHydroReconPetscVariantVsFD(void **state) {
       }
     }
   }
-  print_message("PETSc-variant HR Jacobian (h_anuga = 0.05): %d of %d columns checked against FD\n", checked, total);
+  print_message("PETSc-variant HR Jacobian (h_anuga = %g, h_wet = %g): %d of %d columns checked against FD\n", h_anuga, h_wet, checked, total);
   assert_true(checked > total / 2);
+}
+
+// HR with h_anuga > 0: the velocity_input = 1 Jacobian matches the PETSc HR residual
+static void TestHydroReconPetscVariantVsFD(void **state) { CheckHydroReconPetscVariantVsFD(0.05, 0.0, PETSC_FALSE); }
+
+// HR dry band: with h*_L in (tiny_h, h_wet) the blended flux and its Jacobian (including w'(h*))
+static void TestHydroReconDryBandVsFD(void **state) {
+  CheckHydroReconPetscVariantVsFD(0.05, 1.0e-3, PETSC_TRUE);
+  CheckHydroReconPetscVariantVsFD(0.05, 1.0e-3, PETSC_FALSE);
 }
 
 static int    argc_ = 0;
@@ -591,6 +608,7 @@ int main(int argc, char *argv[]) {
       cmocka_unit_test(TestHydroReconJacobianVsFD),   cmocka_unit_test(TestHydroReconFlatBedIsRoe),
       cmocka_unit_test(TestAugmentedRoeJacobianVsFD), cmocka_unit_test(TestAugmentedRoeSpeedClampJacobianVsFD),
       cmocka_unit_test(TestAugmentedRoeDryBandVsFD),  cmocka_unit_test(TestHydroReconPetscVariantVsFD),
+      cmocka_unit_test(TestHydroReconDryBandVsFD),
   };
   return cmocka_run_group_tests(tests, Setup, Teardown);
 }

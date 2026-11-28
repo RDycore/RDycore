@@ -74,7 +74,8 @@ CEED_QFUNCTION_HELPER void SWEEdgeFluxJacobian_Roe(const CeedScalar gravity, con
 /// for h_anuga = 0.
 CEED_QFUNCTION_HELPER void SWEEdgeFluxJacobian_HydroRecon(const CeedScalar gravity, const CeedScalar tiny_h, const CeedScalar h_anuga, SWEState qL,
                                                           SWEState qR, CeedScalar zL, CeedScalar zR, CeedScalar sn, CeedScalar cn,
-                                                          CeedInt velocity_input, CeedScalar GL[3], CeedScalar GR[3], CeedScalar J[4][3][3]) {
+                                                          CeedInt velocity_input, CeedScalar h_wet, CeedScalar GL[3], CeedScalar GR[3],
+                                                          CeedScalar J[4][3][3]) {
   SWEEdgeJacobianZero(GL, GR, J);
   if (!(qL.h > tiny_h || qR.h > tiny_h)) return;
 
@@ -88,14 +89,39 @@ CEED_QFUNCTION_HELPER void SWEEdgeFluxJacobian_HydroRecon(const CeedScalar gravi
   const SWEDual    uL = SWEDualVelocity(hl, hul, tiny_h, h_anuga), vL = SWEDualVelocity(hl, hvl, tiny_h, h_anuga);
   const SWEDual    uR = SWEDualVelocity(hr, hur, tiny_h, h_anuga), vR = SWEDualVelocity(hr, hvr, tiny_h, h_anuga);
 
+  // Roe flux of the reconstructed states; with a dry band (h_wet > tiny_h) a side whose h* lies in
+  // (tiny_h, h_wet) is blended with its exactly dry counterpart (as in ComputeSWERoeFluxBlendedPointwise and SWEFlux_HydroRecon), and
+  // the wetness weights w(h*) carry their derivatives (dh*/dh = 1 inside the band)
   SWEDual F[3] = {SWEDualConst(0.0), SWEDualConst(0.0), SWEDualConst(0.0)};
-  if (hL_rec.v > tiny_h || hR_rec.v > tiny_h) {
-    CeedScalar amax;
-    if (velocity_input) {  // PETSc residual: the cell velocities go straight to the Roe solver
-      SWEDualRoeFluxPrimitive(gravity, hL_rec, uL, vL, hR_rec, uR, vR, sn, cn, F, &amax);
-    } else {  // CEED residual: the Roe solver re-forms velocities from q* = h* (1, u, v)
-      SWEDualRoeFlux(gravity, tiny_h, h_anuga, hL_rec, SWEDualMul(hL_rec, uL), SWEDualMul(hL_rec, vL), hR_rec, SWEDualMul(hR_rec, uR),
-                     SWEDualMul(hR_rec, vR), sn, cn, F, &amax);
+  SWEDual wl = SWEDualConst(1.0), wr = SWEDualConst(1.0);
+  if (h_wet > tiny_h) {
+    CeedScalar dwl, dwr;
+    wl.v = SWEAugmentedRoeWetness(hL_rec.v, tiny_h, h_wet, &dwl);
+    wr.v = SWEAugmentedRoeWetness(hR_rec.v, tiny_h, h_wet, &dwr);
+    for (CeedInt k = 0; k < SWE_JAC_NDIR; k++) {
+      wl.d[k] = dwl * hL_rec.d[k];
+      wr.d[k] = dwr * hR_rec.d[k];
+    }
+  }
+  const SWEDual zero = SWEDualConst(0.0);
+  for (CeedInt a = 0; a < 2; a++) {    // a = 0: left as it is, a = 1: left dry
+    for (CeedInt b = 0; b < 2; b++) {  // b = 0: right as it is, b = 1: right dry
+      const SWEDual weight = SWEDualMul(a ? SWEDualSub(SWEDualConst(1.0), wl) : wl, b ? SWEDualSub(SWEDualConst(1.0), wr) : wr);
+      if ((a && b) || weight.v == 0.0) continue;  // smoothstep: w' = 0 wherever w is 0 or 1
+      // a dry side keeps its velocity (the PETSc residual's Roe solver uses it even at h = 0; the
+      // CEED residual's momenta h* u vanish with h*)
+      const SWEDual h_l = a ? zero : hL_rec, u_l = uL, v_l = vL;
+      const SWEDual h_r = b ? zero : hR_rec, u_r = uR, v_r = vR;
+      if (!(h_l.v > tiny_h || h_r.v > tiny_h)) continue;
+      SWEDual    Fab[3];
+      CeedScalar amax;
+      if (velocity_input) {  // PETSc residual: the cell velocities go straight to the Roe solver
+        SWEDualRoeFluxPrimitive(gravity, h_l, u_l, v_l, h_r, u_r, v_r, sn, cn, Fab, &amax);
+      } else {  // CEED residual: the Roe solver re-forms velocities from q* = h* (1, u, v)
+        SWEDualRoeFlux(gravity, tiny_h, h_anuga, h_l, SWEDualMul(h_l, u_l), SWEDualMul(h_l, v_l), h_r, SWEDualMul(h_r, u_r), SWEDualMul(h_r, v_r),
+                       sn, cn, Fab, &amax);
+      }
+      for (CeedInt j = 0; j < 3; j++) F[j] = SWEDualAdd(F[j], SWEDualMul(weight, Fab[j]));
     }
   }
 

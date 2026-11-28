@@ -11,9 +11,9 @@ struct SWEContext_ {
   CeedScalar h_anuga_regular;
   CeedScalar gravity;
   CeedScalar xq2018_threshold;
-  CeedScalar augroe_positivity;
-  CeedScalar augroe_h_wet;  // augmented Roe dry band: fluxes are blended over (tiny_h, h_wet); <= tiny_h disables  // augmented Roe bed-source
-                            // limiting: 0 none, 1 SERGHEI's dt clamp, 2 dt-free clamp
+  CeedScalar augroe_positivity;  // augmented Roe bed-source limiting: 0 none, 1 SERGHEI's dt clamp, 2 dt-free clamp
+  CeedScalar augroe_h_wet;       // augmented Roe dry band: fluxes are blended over (tiny_h, h_wet); <= tiny_h disables
+  CeedScalar hr_h_wet;           // hydrostatic reconstruction dry band on reconstructed depths; <= tiny_h disables
 };
 
 struct SWEState_ {

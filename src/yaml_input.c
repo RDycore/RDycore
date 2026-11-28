@@ -933,6 +933,15 @@ static PetscErrorCode SetMissingValues(RDyConfig* config) {
     PetscCall(PetscOptionsGetReal(NULL, NULL, "-rdy_augroe_dry_band", &h_wet, NULL));
     config->physics.flow.augroe_h_wet = h_wet;
   }
+  // hydrostatic reconstruction dry band: the Roe flux of an edge whose reconstructed depth h* lies
+  // below h_wet is blended continuously with its zero-depth counterpart, removing the sqrt(h*)
+  // corner where a cell's surface reaches a higher neighbour's bed. Implicit methods use it by
+  // default; 0 turns it off. -rdy_hr_dry_band <h_wet> overrides the default.
+  {
+    PetscReal h_wet = TemporalIsImplicit(config->numerics.temporal) ? IMPLICIT_DEFAULT_HR_H_WET : 0.0;
+    PetscCall(PetscOptionsGetReal(NULL, NULL, "-rdy_hr_dry_band", &h_wet, NULL));
+    config->physics.flow.hr_h_wet = h_wet;
+  }
   if (config->numerics.temporal == TEMPORAL_ARK_IMEX) {
     SET_MISSING_PARAMETER(config->physics.flow.source.method, SOURCE_ARK_IMEX);
   } else if (TemporalIsImplicit(config->numerics.temporal)) {

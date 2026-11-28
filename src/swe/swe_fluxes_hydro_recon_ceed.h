@@ -28,6 +28,7 @@
 #pragma clang diagnostic ignored "-Wvla"
 
 // supported Riemann solver types
+#include "swe_augmented_roe_flux_ceed.h"  // SWERiemannFlux_RoeBlended
 #include "swe_roe_flux_ceed.h"
 #ifndef RIEMANN_FLUX_TYPE_DEFINED
 #define RIEMANN_FLUX_TYPE_DEFINED
@@ -106,7 +107,8 @@ CEED_QFUNCTION_HELPER int SWEFlux_HydroRecon(void *ctx, CeedInt Q, const CeedSca
       if (hL_rec > tiny_h || hR_rec > tiny_h) {
         switch (flux_type) {
           case RIEMANN_FLUX_ROE:
-            SWERiemannFlux_Roe(gravity, tiny_h, h_anuga, qL_rec, qR_rec, geom[HR_INTERIOR_SN][i], geom[HR_INTERIOR_CN][i], dhv, flux, &amax);
+            SWERiemannFlux_RoeBlended(gravity, tiny_h, h_anuga, qL_rec, qR_rec, geom[HR_INTERIOR_SN][i], geom[HR_INTERIOR_CN][i], dhv,
+                                      context->hr_h_wet, flux, &amax);
             break;
         }
       }
