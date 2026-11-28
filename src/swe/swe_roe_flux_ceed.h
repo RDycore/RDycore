@@ -78,19 +78,11 @@ CEED_QFUNCTION_HELPER void ComputeSWEEigenspectrum_Roe(const CeedScalar hl, cons
   *amax = chat + fabs(uperp);
 }
 
-// riemann solver -- called by other Q-functions
-CEED_QFUNCTION_HELPER void SWERiemannFlux_Roe(const CeedScalar gravity, const CeedScalar tiny_h, const CeedScalar h_anuga, SWEState qL, SWEState qR,
-                                              CeedScalar sn, CeedScalar cn, CeedScalar dhv, CeedScalar flux[], CeedScalar *amax) {
-  const CeedScalar hl = qL.h, hr = qR.h;
-
-  const CeedScalar denom_l = Square(hl) + Square(h_anuga);
-  const CeedScalar denom_r = Square(hr) + Square(h_anuga);
-
-  const CeedScalar ul = SafeDiv(qL.hu * hl, denom_l, hl, tiny_h);
-  const CeedScalar vl = SafeDiv(qL.hv * hl, denom_l, hl, tiny_h);
-  const CeedScalar ur = SafeDiv(qR.hu * hr, denom_r, hr, tiny_h);
-  const CeedScalar vr = SafeDiv(qR.hv * hr, denom_r, hr, tiny_h);
-
+// Roe flux from primitive states (h, u, v) on each side -- called by SWERiemannFlux_Roe and by
+// hydrostatic reconstruction, which supplies the cell velocities with reconstructed depths
+CEED_QFUNCTION_HELPER void SWERiemannFlux_RoePrimitive(const CeedScalar gravity, CeedScalar hl, CeedScalar ul, CeedScalar vl, CeedScalar hr,
+                                                       CeedScalar ur, CeedScalar vr, CeedScalar sn, CeedScalar cn, CeedScalar dhv,
+                                                       CeedScalar flux[], CeedScalar *amax) {
   // compute eigenspectrum
   CeedScalar A[3], R[3][3], dW[3];
   ComputeSWEEigenspectrum_Roe(hl, ul, vl, hr, ur, vr, sn, cn, gravity, A, R, dW, amax);
@@ -117,6 +109,22 @@ CEED_QFUNCTION_HELPER void SWERiemannFlux_Roe(const CeedScalar gravity, const Ce
   // adding contribution of well-balacing to momentum equations, which may be zero if well-balancing is disabled
   flux[1] += gravity * Square(dhv) / 24.0 * cn;
   flux[2] += gravity * Square(dhv) / 24.0 * sn;
+}
+
+// riemann solver -- called by other Q-functions
+CEED_QFUNCTION_HELPER void SWERiemannFlux_Roe(const CeedScalar gravity, const CeedScalar tiny_h, const CeedScalar h_anuga, SWEState qL, SWEState qR,
+                                              CeedScalar sn, CeedScalar cn, CeedScalar dhv, CeedScalar flux[], CeedScalar *amax) {
+  const CeedScalar hl = qL.h, hr = qR.h;
+
+  const CeedScalar denom_l = Square(hl) + Square(h_anuga);
+  const CeedScalar denom_r = Square(hr) + Square(h_anuga);
+
+  const CeedScalar ul = SafeDiv(qL.hu * hl, denom_l, hl, tiny_h);
+  const CeedScalar vl = SafeDiv(qL.hv * hl, denom_l, hl, tiny_h);
+  const CeedScalar ur = SafeDiv(qR.hu * hr, denom_r, hr, tiny_h);
+  const CeedScalar vr = SafeDiv(qR.hv * hr, denom_r, hr, tiny_h);
+
+  SWERiemannFlux_RoePrimitive(gravity, hl, ul, vl, hr, ur, vr, sn, cn, dhv, flux, amax);
 }
 
 #endif

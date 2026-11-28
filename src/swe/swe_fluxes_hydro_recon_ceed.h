@@ -28,7 +28,7 @@
 #pragma clang diagnostic ignored "-Wvla"
 
 // supported Riemann solver types
-#include "swe_augmented_roe_flux_ceed.h"  // SWERiemannFlux_RoeBlended
+#include "swe_augmented_roe_flux_ceed.h"  // SWEAugmentedRoeWetness
 #include "swe_roe_flux_ceed.h"
 #ifndef RIEMANN_FLUX_TYPE_DEFINED
 #define RIEMANN_FLUX_TYPE_DEFINED
@@ -36,6 +36,36 @@ typedef enum {
   RIEMANN_FLUX_ROE,
 } RiemannFluxType;
 #endif
+
+/// Roe flux of the reconstructed HR states (cell velocities with reconstructed depths, as in the
+/// PETSc residual ApplyInteriorFluxHR) with a continuous dry switch for implicit methods. The Roe
+/// averages contain sqrt(h*), so the flux has an infinite slope as h* -> 0, which happens wherever a
+/// cell's surface reaches a higher neighbour's bed. A side whose h* lies below h_wet is evaluated both
+/// as it is and with zero depth (keeping its velocity, which the entropy fix uses even at h = 0), and
+/// the fluxes are combined with the wetness weights w_L, w_R (SWEAugmentedRoeWetness, 0 at tiny_h):
+///   F = w_L w_R F(L, R) + w_L (1 - w_R) F(L, 0) + (1 - w_L) w_R F(0, R),   F(0, 0) = 0.
+/// For h_wet <= tiny_h this is SWERiemannFlux_RoePrimitive.
+CEED_QFUNCTION_HELPER void SWEHydroReconRoeFlux(const CeedScalar gravity, const CeedScalar tiny_h, CeedScalar hl, CeedScalar ul, CeedScalar vl,
+                                                CeedScalar hr, CeedScalar ur, CeedScalar vr, CeedScalar sn, CeedScalar cn, CeedScalar h_wet,
+                                                CeedScalar flux[3], CeedScalar *amax) {
+  CeedScalar       dw;
+  const CeedScalar wl = (h_wet > tiny_h) ? SWEAugmentedRoeWetness(hl, tiny_h, h_wet, &dw) : 1.0;
+  const CeedScalar wr = (h_wet > tiny_h) ? SWEAugmentedRoeWetness(hr, tiny_h, h_wet, &dw) : 1.0;
+  for (CeedInt j = 0; j < 3; j++) flux[j] = 0.0;
+  *amax = 0.0;
+  for (CeedInt a = 0; a < 2; a++) {    // a = 0: left as it is, a = 1: left with zero depth
+    for (CeedInt b = 0; b < 2; b++) {  // b = 0: right as it is, b = 1: right with zero depth
+      const CeedScalar weight = (a ? 1.0 - wl : wl) * (b ? 1.0 - wr : wr);
+      if ((a && b) || weight == 0.0) continue;
+      const CeedScalar h_l = a ? 0.0 : hl, h_r = b ? 0.0 : hr;
+      if (!(h_l > tiny_h || h_r > tiny_h)) continue;
+      CeedScalar f[3], am;
+      SWERiemannFlux_RoePrimitive(gravity, h_l, ul, vl, h_r, ur, vr, sn, cn, 0.0, f, &am);
+      for (CeedInt j = 0; j < 3; j++) flux[j] += weight * f[j];
+      *amax = fmax(*amax, am);
+    }
+  }
+}
 
 // SWE interior flux Q-function with hydrostatic reconstruction
 //
@@ -83,7 +113,9 @@ CEED_QFUNCTION_HELPER int SWEFlux_HydroRecon(void *ctx, CeedInt Q, const CeedSca
     CeedScalar hL_rec = fmax(0.0, eta_L - z_max);
     CeedScalar hR_rec = fmax(0.0, eta_R - z_max);
 
-    // preserve velocities: reconstruct momentum from reconstructed h
+    // preserve velocities: the Roe solver gets the (desingularized) cell velocities with the
+    // reconstructed depths. Re-forming velocities from h* (h*u) would desingularize them a second
+    // time at the scale h* ~ h_anuga, making the flux non-monotone in the depth of the lower cell.
     CeedScalar denom_L = Square(qL.h) + Square(h_anuga);
     CeedScalar denom_R = Square(qR.h) + Square(h_anuga);
     CeedScalar uL      = SafeDiv(qL.hu * qL.h, denom_L, qL.h, tiny_h);
@@ -91,13 +123,9 @@ CEED_QFUNCTION_HELPER int SWEFlux_HydroRecon(void *ctx, CeedInt Q, const CeedSca
     CeedScalar uR      = SafeDiv(qR.hu * qR.h, denom_R, qR.h, tiny_h);
     CeedScalar vR      = SafeDiv(qR.hv * qR.h, denom_R, qR.h, tiny_h);
 
-    SWEState qL_rec = {hL_rec, hL_rec * uL, hL_rec * vL};
-    SWEState qR_rec = {hR_rec, hR_rec * uR, hR_rec * vR};
-
     if (qL.h > tiny_h || qR.h > tiny_h) {
       CeedScalar flux[3] = {0.0, 0.0, 0.0};
       CeedScalar amax    = 0.0;
-      CeedScalar dhv     = 0.0;  // no vertex-based well-balancing correction for HR
 
       // Guard the Riemann solver on the RECONSTRUCTED heights: HR can drive
       // both hL_rec and hR_rec to zero even when the original h is positive
@@ -107,8 +135,8 @@ CEED_QFUNCTION_HELPER int SWEFlux_HydroRecon(void *ctx, CeedInt Q, const CeedSca
       if (hL_rec > tiny_h || hR_rec > tiny_h) {
         switch (flux_type) {
           case RIEMANN_FLUX_ROE:
-            SWERiemannFlux_RoeBlended(gravity, tiny_h, h_anuga, qL_rec, qR_rec, geom[HR_INTERIOR_SN][i], geom[HR_INTERIOR_CN][i], dhv,
-                                      context->hr_h_wet, flux, &amax);
+            SWEHydroReconRoeFlux(gravity, tiny_h, hL_rec, uL, vL, hR_rec, uR, vR, geom[HR_INTERIOR_SN][i], geom[HR_INTERIOR_CN][i],
+                                 context->hr_h_wet, flux, &amax);
             break;
         }
       }

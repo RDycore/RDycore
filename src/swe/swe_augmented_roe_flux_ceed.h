@@ -4,9 +4,6 @@
 #include <ceed/types.h>
 
 #include "swe_types_ceed.h"
-// clang-format off
-#include "swe_roe_flux_ceed.h"  // needs SWEState from swe_types_ceed.h
-// clang-format on
 
 // disable compiler warnings for implicitly-declared math functions known to
 // the JIT compiler
@@ -249,36 +246,6 @@ CEED_QFUNCTION_HELPER CeedScalar SWEAugmentedRoeWetness(const CeedScalar h, cons
   const CeedScalar width = h_wet - tiny_h, s = (h - tiny_h) / width;
   *dw_dh = 6.0 * s * (1.0 - s) / width;
   return s * s * (3.0 - 2.0 * s);
-}
-
-/// Roe flux with a continuous dry switch (implicit methods). The Roe averages contain sqrt(h), so
-/// the flux has an infinite slope as a depth goes to zero. Under hydrostatic reconstruction a wet
-/// cell whose surface reaches a higher neighbour's bed has h* -> 0 on that edge, and Newton's
-/// method stalls at that corner. A side whose depth lies in (tiny_h, h_wet) is evaluated both as it
-/// is and as exactly dry, and the fluxes are combined with the wetness weights w_L, w_R:
-///   F = w_L w_R F(L, R) + w_L (1 - w_R) F(L, 0) + (1 - w_L) w_R F(0, R),   F(0, 0) = 0.
-/// For h_wet <= tiny_h this is SWERiemannFlux_Roe.
-CEED_QFUNCTION_HELPER void SWERiemannFlux_RoeBlended(const CeedScalar gravity, const CeedScalar tiny_h, const CeedScalar h_anuga, SWEState qL,
-                                                     SWEState qR, CeedScalar sn, CeedScalar cn, CeedScalar dhv, CeedScalar h_wet, CeedScalar flux[3],
-                                                     CeedScalar *amax) {
-  CeedScalar       dw;
-  const CeedScalar wl = (h_wet > tiny_h) ? SWEAugmentedRoeWetness(qL.h, tiny_h, h_wet, &dw) : 1.0;
-  const CeedScalar wr = (h_wet > tiny_h) ? SWEAugmentedRoeWetness(qR.h, tiny_h, h_wet, &dw) : 1.0;
-  const SWEState   dry = {0.0, 0.0, 0.0};
-  for (CeedInt j = 0; j < 3; j++) flux[j] = 0.0;
-  *amax = 0.0;
-  for (CeedInt a = 0; a < 2; a++) {    // a = 0: left as it is, a = 1: left dry
-    for (CeedInt b = 0; b < 2; b++) {  // b = 0: right as it is, b = 1: right dry
-      const CeedScalar weight = (a ? 1.0 - wl : wl) * (b ? 1.0 - wr : wr);
-      if ((a && b) || weight == 0.0) continue;
-      const SWEState ql = a ? dry : qL, qr = b ? dry : qR;
-      if (!(ql.h > tiny_h || qr.h > tiny_h)) continue;
-      CeedScalar f[3], am;
-      SWERiemannFlux_Roe(gravity, tiny_h, h_anuga, ql, qr, sn, cn, dhv, f, &am);
-      for (CeedInt j = 0; j < 3; j++) flux[j] += weight * f[j];
-      *amax = fmax(*amax, am);
-    }
-  }
 }
 
 /// Augmented Roe fluxes with a continuous dry switch. SWERiemannFlux_AugmentedRoe treats a cell
