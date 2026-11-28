@@ -93,6 +93,7 @@ typedef struct {
   RDyFlowSource        source;
   RDyWellBalanceMethod well_balancing;     // well-balancing method
   RDyAugRoePositivity  augroe_positivity;  // augmented Roe positivity treatment (set from -rdy_augroe_positivity)
+  PetscReal            augroe_h_wet;       // augmented Roe dry band (tiny_h, h_wet) with a continuous dry switch; <= tiny_h: off
 } RDyPhysicsFlow;
 
 typedef struct {
@@ -129,6 +130,8 @@ typedef enum {
 
 // default ANUGA velocity desingularization height [m] for implicit temporal methods
 #define IMPLICIT_DEFAULT_H_ANUGA 1.0e-3
+// default upper end of the augmented Roe dry band for implicit methods (see augroe_h_wet)
+#define IMPLICIT_DEFAULT_AUGROE_H_WET 1.0e-5
 
 // returns true if the temporal method is a fully implicit TS that requires a Jacobian
 static inline PetscBool TemporalIsImplicit(RDyNumericsTemporal t) {

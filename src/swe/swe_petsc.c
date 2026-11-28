@@ -1253,6 +1253,7 @@ typedef struct {
   PetscReal            h_anuga_regular;
   PetscReal           *zl, *zr;                // bed elevations of the left/right cells of each interior edge
   RDyAugRoePositivity  positivity;             // bed-source limiting (none, SERGHEI's dt clamp, dt-free clamp)
+  PetscReal            h_wet;                  // upper end of the dry band of the blended flux
   PetscReal           *al_over_l, *ar_over_l;  // A_L/L and A_R/L on each interior edge
   PetscReal           *clamp_l, *clamp_r;      // clamp coefficients A/(2 L dt), updated when dt changes
   PetscReal            clamp_dt;               // time step for which clamp_l/clamp_r were computed
@@ -1329,7 +1330,7 @@ static PetscErrorCode ApplyInteriorFluxAugRoe(void *context, PetscOperatorFields
 
   // compute the left and right fluxes (zero on edges between dry cells)
   PetscCall(ComputeSWEAugmentedRoeFlux(datal, datar, op->zl, op->zr, data_edge->sn, data_edge->cn, tiny_h, positivity, use_clamp ? op->clamp_l : NULL,
-                                       use_clamp ? op->clamp_r : NULL, fluxes_l, fluxes_r, amax));
+                                       use_clamp ? op->clamp_r : NULL, op->h_wet, fluxes_l, fluxes_r, amax));
 
   // accumulate fluxes into the left and right cells
   for (PetscInt e = 0; e < mesh->num_internal_edges; e++) {
@@ -1405,6 +1406,7 @@ PetscErrorCode CreatePetscSWEInteriorFluxAugRoeOperator(RDyMesh *mesh, const RDy
       .tiny_h          = config.physics.flow.tiny_h,
       .h_anuga_regular = config.physics.flow.h_anuga_regular,
       .positivity      = config.physics.flow.augroe_positivity,
+      .h_wet           = config.physics.flow.augroe_h_wet,
       .clamp_dt        = -1.0,
   };
 

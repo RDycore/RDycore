@@ -235,6 +235,60 @@ CEED_QFUNCTION_HELPER void SWERiemannFlux_AugmentedRoe(const CeedScalar gravity,
   flux_R[2] = hr * vr * unr + 0.5 * gravity * hr * hr * sn - dp[2];
 }
 
+/// Wetness weight of a cell with depth h for the blended augmented Roe flux: 0 at or below
+/// tiny_h (where the solver treats the cell as dry), 1 at or above h_wet, and the C^1
+/// smoothstep 3 s^2 - 2 s^3, s = (h - tiny_h) / (h_wet - tiny_h), in between.
+/// @param [out] dw_dh derivative of the weight with respect to h
+CEED_QFUNCTION_HELPER CeedScalar SWEAugmentedRoeWetness(const CeedScalar h, const CeedScalar tiny_h, const CeedScalar h_wet, CeedScalar *dw_dh) {
+  *dw_dh = 0.0;
+  if (h <= tiny_h) return 0.0;
+  if (h >= h_wet) return 1.0;
+  const CeedScalar width = h_wet - tiny_h, s = (h - tiny_h) / width;
+  *dw_dh = 6.0 * s * (1.0 - s) / width;
+  return s * s * (3.0 - 2.0 * s);
+}
+
+/// Augmented Roe fluxes with a continuous dry switch. SWERiemannFlux_AugmentedRoe treats a cell
+/// as exactly dry at depth tiny_h, where its wet/dry branches change abruptly (e.g. a deep cell
+/// below a bed step loses the wall reaction of a drying upper neighbour); Newton's method cannot
+/// converge across that jump. Here each side of the edge whose depth lies in (tiny_h, h_wet) is
+/// evaluated both as it is and as exactly dry, and the (up to four) fluxes are combined with the
+/// wetness weights w_L, w_R:
+///   G = w_L w_R G(U_L, U_R) + w_L (1 - w_R) G(U_L, 0) + (1 - w_L) w_R G(0, U_R),
+/// with G(0, 0) = 0. Each evaluation is conservative, so the blend is too; since w = 0 at
+/// tiny_h, the jump inside G never shows. For h_wet <= tiny_h this is SWERiemannFlux_AugmentedRoe.
+CEED_QFUNCTION_HELPER void SWERiemannFlux_AugmentedRoeBlended(const CeedScalar gravity, const CeedScalar tiny_h, const CeedScalar h_anuga,
+                                                              SWEState qL, SWEState qR, CeedScalar zL, CeedScalar zR, CeedScalar sn, CeedScalar cn,
+                                                              CeedInt positivity, CeedScalar clamp_l, CeedScalar clamp_r, CeedScalar h_wet,
+                                                              CeedScalar flux_L[3], CeedScalar flux_R[3], CeedScalar *amax) {
+  if (!(h_wet > tiny_h)) {
+    SWERiemannFlux_AugmentedRoe(gravity, tiny_h, h_anuga, qL, qR, zL, zR, sn, cn, positivity, clamp_l, clamp_r, flux_L, flux_R, amax);
+    return;
+  }
+  CeedScalar       dw;
+  const CeedScalar wl = SWEAugmentedRoeWetness(qL.h, tiny_h, h_wet, &dw), wr = SWEAugmentedRoeWetness(qR.h, tiny_h, h_wet, &dw);
+  const SWEState   dry = {0.0, 0.0, 0.0};
+  for (CeedInt j = 0; j < 3; j++) flux_L[j] = flux_R[j] = 0.0;
+  *amax = 0.0;
+  for (CeedInt a = 0; a < 2; a++) {  // a = 0: left as it is, a = 1: left dry
+    const CeedScalar weight_l = a ? 1.0 - wl : wl;
+    if (weight_l == 0.0) continue;
+    for (CeedInt b = 0; b < 2; b++) {  // b = 0: right as it is, b = 1: right dry
+      const CeedScalar weight = weight_l * (b ? 1.0 - wr : wr);
+      if (weight == 0.0 || (a && b)) continue;
+      const SWEState ql = a ? dry : qL, qr = b ? dry : qR;
+      if (!(ql.h > tiny_h || qr.h > tiny_h)) continue;
+      CeedScalar fl[3], fr[3], am;
+      SWERiemannFlux_AugmentedRoe(gravity, tiny_h, h_anuga, ql, qr, zL, zR, sn, cn, positivity, clamp_l, clamp_r, fl, fr, &am);
+      for (CeedInt j = 0; j < 3; j++) {
+        flux_L[j] += weight * fl[j];
+        flux_R[j] += weight * fr[j];
+      }
+      if (am > *amax) *amax = am;
+    }
+  }
+}
+
 #pragma GCC diagnostic   pop
 #pragma clang diagnostic pop
 #endif  // SWE_AUGMENTED_ROE_FLUX_CEED_H

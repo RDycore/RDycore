@@ -924,6 +924,15 @@ static PetscErrorCode SetMissingValues(RDyConfig* config) {
     PetscCall(PetscOptionsGetEList(NULL, NULL, "-rdy_augroe_positivity", choices, 3, &choice, NULL));
     config->physics.flow.augroe_positivity = (RDyAugRoePositivity)choice;
   }
+  // augmented Roe dry band: the edge fluxes of cells with depths in (tiny_h, h_wet) are blended
+  // continuously between the wet and dry treatments. Implicit methods use it by default (Newton's
+  // method cannot converge across the abrupt dry switch at tiny_h); 0 turns it off.
+  // -rdy_augroe_dry_band <h_wet> overrides the default.
+  {
+    PetscReal h_wet = TemporalIsImplicit(config->numerics.temporal) ? IMPLICIT_DEFAULT_AUGROE_H_WET : 0.0;
+    PetscCall(PetscOptionsGetReal(NULL, NULL, "-rdy_augroe_dry_band", &h_wet, NULL));
+    config->physics.flow.augroe_h_wet = h_wet;
+  }
   if (config->numerics.temporal == TEMPORAL_ARK_IMEX) {
     SET_MISSING_PARAMETER(config->physics.flow.source.method, SOURCE_ARK_IMEX);
   } else if (TemporalIsImplicit(config->numerics.temporal)) {

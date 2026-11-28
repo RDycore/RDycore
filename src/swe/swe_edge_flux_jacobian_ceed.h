@@ -125,17 +125,20 @@ CEED_QFUNCTION_HELPER SWEDual SWEDualRoundoff(SWEDual a) { return (fabs(a.v) < A
 /// positivity = 2 applies the dt-free bed-source clamp lambda_1 h* <= beta <= lambda_3 h*
 /// (differentiated on its active branch); SERGHEI's dt clamp (positivity = 1) is explicit-only and is
 /// not differentiated here.
-CEED_QFUNCTION_HELPER void SWEEdgeFluxJacobian_AugmentedRoe(const CeedScalar gravity, const CeedScalar tiny_h, const CeedScalar h_anuga, SWEState qL,
-                                                            SWEState qR, CeedScalar zl, CeedScalar zr, CeedScalar sn, CeedScalar cn,
-                                                            CeedInt positivity, CeedScalar GL[3], CeedScalar GR[3], CeedScalar J[4][3][3]) {
-  SWEEdgeJacobianZero(GL, GR, J);
-  if (!(qL.h > tiny_h || qR.h > tiny_h)) return;
+/// Dual-number augmented Roe edge fluxes G_L, G_R (derivatives with respect to U_L, U_R). A side
+/// with dry_l (dry_r) set is evaluated as an exactly dry state, with zero derivatives.
+CEED_QFUNCTION_HELPER void SWEDualAugmentedRoeEdge(const CeedScalar gravity, const CeedScalar tiny_h, const CeedScalar h_anuga, SWEState qL,
+                                                   SWEState qR, CeedInt dry_l, CeedInt dry_r, CeedScalar zl, CeedScalar zr, CeedScalar sn,
+                                                   CeedScalar cn, CeedInt positivity, SWEDual G_L[3], SWEDual G_R[3]) {
+  for (CeedInt j = 0; j < 3; j++) G_L[j] = G_R[j] = SWEDualConst(0.0);
+  const int wet_l = !dry_l && qL.h > tiny_h, wet_r = !dry_r && qR.h > tiny_h;
+  if (!wet_l && !wet_r) return;
 
   const CeedScalar tol = tiny_h, nx = cn, ny = sn, sqrt_gravity = sqrt(gravity);
 
   // depths at or below tiny_h are exactly dry; ANUGA-regularized velocities
-  const SWEDual hl = (qL.h > tiny_h) ? SWEDualVar(qL.h, 0) : SWEDualConst(0.0);
-  const SWEDual hr = (qR.h > tiny_h) ? SWEDualVar(qR.h, 3) : SWEDualConst(0.0);
+  const SWEDual hl = wet_l ? SWEDualVar(qL.h, 0) : SWEDualConst(0.0);
+  const SWEDual hr = wet_r ? SWEDualVar(qR.h, 3) : SWEDualConst(0.0);
   const SWEDual ul = SWEDualVelocity(hl, SWEDualVar(qL.hu, 1), tiny_h, h_anuga), vl = SWEDualVelocity(hl, SWEDualVar(qL.hv, 2), tiny_h, h_anuga);
   const SWEDual ur = SWEDualVelocity(hr, SWEDualVar(qR.hu, 4), tiny_h, h_anuga), vr = SWEDualVelocity(hr, SWEDualVar(qR.hv, 5), tiny_h, h_anuga);
 
@@ -255,13 +258,52 @@ CEED_QFUNCTION_HELPER void SWEEdgeFluxJacobian_AugmentedRoe(const CeedScalar gra
   // left and right fluxes
   const SWEDual pl = SWEDualScale(0.5 * gravity, SWEDualMul(hl, hl));
   const SWEDual pr = SWEDualScale(0.5 * gravity, SWEDualMul(hr, hr));
-  SWEDual       G_L[3], G_R[3];
-  G_L[0] = SWEDualRoundoff(SWEDualAdd(SWEDualMul(hl, unl), dm[0]));
-  G_L[1] = SWEDualAdd(SWEDualAdd(SWEDualMul(SWEDualMul(hl, ul), unl), SWEDualScale(cn, pl)), dm[1]);
-  G_L[2] = SWEDualAdd(SWEDualAdd(SWEDualMul(SWEDualMul(hl, vl), unl), SWEDualScale(sn, pl)), dm[2]);
-  G_R[0] = G_L[0];
-  G_R[1] = SWEDualSub(SWEDualAdd(SWEDualMul(SWEDualMul(hr, ur), unr), SWEDualScale(cn, pr)), dp[1]);
-  G_R[2] = SWEDualSub(SWEDualAdd(SWEDualMul(SWEDualMul(hr, vr), unr), SWEDualScale(sn, pr)), dp[2]);
+  G_L[0]           = SWEDualRoundoff(SWEDualAdd(SWEDualMul(hl, unl), dm[0]));
+  G_L[1]           = SWEDualAdd(SWEDualAdd(SWEDualMul(SWEDualMul(hl, ul), unl), SWEDualScale(cn, pl)), dm[1]);
+  G_L[2]           = SWEDualAdd(SWEDualAdd(SWEDualMul(SWEDualMul(hl, vl), unl), SWEDualScale(sn, pl)), dm[2]);
+  G_R[0]           = G_L[0];
+  G_R[1]           = SWEDualSub(SWEDualAdd(SWEDualMul(SWEDualMul(hr, ur), unr), SWEDualScale(cn, pr)), dp[1]);
+  G_R[2]           = SWEDualSub(SWEDualAdd(SWEDualMul(SWEDualMul(hr, vr), unr), SWEDualScale(sn, pr)), dp[2]);
+}
+
+/// Augmented Roe edge (well_balancing: augmented_roe) with the continuous dry switch of
+/// SWERiemannFlux_AugmentedRoeBlended: G = sum over (left, right) in {as is, dry}^2 of
+/// w_L^(a) w_R^(b) G(a, b), with w^(as is) = w(h), w^(dry) = 1 - w(h). The weights are duals
+/// (dw/dh from the smoothstep), so the Jacobian includes w'(h) (G(as is) - G(dry)). For
+/// h_wet <= tiny_h this is the plain augmented Roe edge.
+CEED_QFUNCTION_HELPER void SWEEdgeFluxJacobian_AugmentedRoe(const CeedScalar gravity, const CeedScalar tiny_h, const CeedScalar h_anuga, SWEState qL,
+                                                            SWEState qR, CeedScalar zl, CeedScalar zr, CeedScalar sn, CeedScalar cn,
+                                                            CeedInt positivity, CeedScalar h_wet, CeedScalar GL[3], CeedScalar GR[3],
+                                                            CeedScalar J[4][3][3]) {
+  SWEEdgeJacobianZero(GL, GR, J);
+  if (!(qL.h > tiny_h || qR.h > tiny_h)) return;
+
+  SWEDual G_L[3], G_R[3];
+  if (!(h_wet > tiny_h)) {
+    SWEDualAugmentedRoeEdge(gravity, tiny_h, h_anuga, qL, qR, 0, 0, zl, zr, sn, cn, positivity, G_L, G_R);
+  } else {
+    CeedScalar dwl, dwr;
+    SWEDual    wl = SWEDualConst(SWEAugmentedRoeWetness(qL.h, tiny_h, h_wet, &dwl));
+    SWEDual    wr = SWEDualConst(SWEAugmentedRoeWetness(qR.h, tiny_h, h_wet, &dwr));
+    wl.d[0]       = dwl;
+    wr.d[3]       = dwr;
+    for (CeedInt j = 0; j < 3; j++) G_L[j] = G_R[j] = SWEDualConst(0.0);
+    for (CeedInt a = 0; a < 2; a++) {
+      const SWEDual weight_l = a ? SWEDualSub(SWEDualConst(1.0), wl) : wl;
+      if (weight_l.v == 0.0 && dwl == 0.0) continue;
+      for (CeedInt b = 0; b < 2; b++) {
+        if (a && b) continue;
+        const SWEDual weight = SWEDualMul(weight_l, b ? SWEDualSub(SWEDualConst(1.0), wr) : wr);
+        if (weight.v == 0.0 && dwl == 0.0 && dwr == 0.0) continue;
+        SWEDual gl[3], gr[3];
+        SWEDualAugmentedRoeEdge(gravity, tiny_h, h_anuga, qL, qR, a, b, zl, zr, sn, cn, positivity, gl, gr);
+        for (CeedInt j = 0; j < 3; j++) {
+          G_L[j] = SWEDualAdd(G_L[j], SWEDualMul(weight, gl[j]));
+          G_R[j] = SWEDualAdd(G_R[j], SWEDualMul(weight, gr[j]));
+        }
+      }
+    }
+  }
   SWEDualToBlocks(G_L, GL, J[0], J[1]);
   SWEDualToBlocks(G_R, GR, J[2], J[3]);
 }

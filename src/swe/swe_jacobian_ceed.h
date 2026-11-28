@@ -67,7 +67,7 @@ CEED_QFUNCTION_HELPER int SWEFluxJacobian_Edge(void *ctx, CeedInt Q, const CeedS
         break;
       case SWE_EDGE_FLUX_AUGMENTED_ROE:
         SWEEdgeFluxJacobian_AugmentedRoe(context->gravity, context->tiny_h, context->h_anuga_regular, qL, qR, geom[4][i], geom[5][i], sn, cn,
-                                         (CeedInt)(context->augroe_positivity + 0.5), GL, GR, J);
+                                         (CeedInt)(context->augroe_positivity + 0.5), context->augroe_h_wet, GL, GR, J);
         break;
       default:
         SWEEdgeFluxJacobian_Roe(context->gravity, context->tiny_h, context->h_anuga_regular, qL, qR, sn, cn, GL, GR, J);

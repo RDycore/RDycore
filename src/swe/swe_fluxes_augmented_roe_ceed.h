@@ -64,8 +64,9 @@ CEED_QFUNCTION(SWEFlux_AugmentedRoe)(void *ctx, CeedInt Q, const CeedScalar *con
       // SERGHEI's clamp coefficients A/(2 L dt) for the left and right cells
       const CeedScalar clamp_l = (positivity == 1) ? -0.5 / (geom[HR_INTERIOR_NEG_L_OVER_AL][i] * dt) : 0.0;
       const CeedScalar clamp_r = (positivity == 1) ? 0.5 / (geom[HR_INTERIOR_L_OVER_AR][i] * dt) : 0.0;
-      SWERiemannFlux_AugmentedRoe(gravity, tiny_h, h_anuga, qL, qR, geom[HR_INTERIOR_ZC_LEFT][i], geom[HR_INTERIOR_ZC_RIGHT][i],
-                                  geom[HR_INTERIOR_SN][i], geom[HR_INTERIOR_CN][i], positivity, clamp_l, clamp_r, flux_L, flux_R, &amax);
+      SWERiemannFlux_AugmentedRoeBlended(gravity, tiny_h, h_anuga, qL, qR, geom[HR_INTERIOR_ZC_LEFT][i], geom[HR_INTERIOR_ZC_RIGHT][i],
+                                         geom[HR_INTERIOR_SN][i], geom[HR_INTERIOR_CN][i], positivity, clamp_l, clamp_r, context->augroe_h_wet,
+                                         flux_L, flux_R, &amax);
       for (CeedInt j = 0; j < 3; j++) {
         cell_L[j][i]   = flux_L[j] * geom[HR_INTERIOR_NEG_L_OVER_AL][i];
         cell_R[j][i]   = flux_R[j] * geom[HR_INTERIOR_L_OVER_AR][i];

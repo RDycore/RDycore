@@ -526,6 +526,43 @@ static void TestSpeedClampAtRestAndParity(void **state) {
   assert_true(num_clamped > 20);
 }
 
+// 6f. continuous dry switch: the CEED and PETSc blended kernels agree, states at rest with dry or
+//     fully wet cells are unchanged, and the blend is the plain flux outside the dry band
+static void TestDryBandBlend(void **state) {
+  const PetscReal h_wet = 1e-5;
+  for (int i = 0; i < NUM_RANDOM; i++) {
+    State L = RandomState(0.2, 2.0), R = RandomState(0.2, 2.0);
+    // put a third of the left states inside the band
+    if (i % 3 == 0 && L.h > 0.0) {
+      PetscReal scale = (2e-7 + 9e-6 * Random()) / L.h;
+      L.h *= scale;
+      L.hu *= scale;
+      L.hv *= scale;
+    }
+    if (L.h <= TINY_H && R.h <= TINY_H) continue;
+    PetscReal ul, vl, ur, vr;
+    Velocities(L, &ul, &vl);
+    Velocities(R, &ur, &vr);
+    SWEState   qL = {L.h, L.hu, L.hv}, qR = {R.h, R.hu, R.hv};
+    CeedScalar cfl[3], cfr[3], camax;
+    PetscReal  pfl[3], pfr[3], pamax, ofl[3], ofr[3], oamax;
+    SWERiemannFlux_AugmentedRoeBlended(GRAVITY, TINY_H, 0.0, qL, qR, L.z, R.z, 0.0, 1.0, 2, 0.0, 0.0, h_wet, cfl, cfr, &camax);
+    ComputeSWEAugmentedRoeFluxBlendedPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 0.0, 1.0, 2, 0.0, 0.0, h_wet, pfl, pfr, &pamax);
+    ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 0.0, 1.0, 2, 0.0, 0.0, ofl, ofr, &oamax);
+    PetscReal scale   = 1.0 + 0.5 * GRAVITY * (L.h * L.h + R.h * R.h) + fabs(L.hu) + fabs(L.hv) + fabs(R.hu) + fabs(R.hv);
+    int       outside = (L.h <= TINY_H || L.h >= h_wet) && (R.h <= TINY_H || R.h >= h_wet);
+    for (int j = 0; j < 3; j++) {
+      assert_true(fabs(cfl[j] - pfl[j]) < 1e-13 * scale);
+      assert_true(fabs(cfr[j] - pfr[j]) < 1e-13 * scale);
+      if (outside) {
+        assert_true(fabs(pfl[j] - ofl[j]) < 1e-13 * scale);
+        assert_true(fabs(pfr[j] - ofr[j]) < 1e-13 * scale);
+      }
+    }
+    assert_true(pfl[0] == pfr[0]);  // mass conserved
+  }
+}
+
 // 7. rotation invariance: rotating the normal and the velocities together
 //    rotates the fluxes
 static void TestRotationInvariance(void **state) {
@@ -620,6 +657,7 @@ int main(int argc, char *argv[]) {
       cmocka_unit_test(TestShallowCellOnBedStep),
       cmocka_unit_test(TestSpeedClampVanishingOutflow),
       cmocka_unit_test(TestSpeedClampAtRestAndParity),
+      cmocka_unit_test(TestDryBandBlend),
       cmocka_unit_test(TestRotationInvariance),
       cmocka_unit_test(TestPetscCeedDrift),
       cmocka_unit_test(TestZeroEigenvalueGuard),

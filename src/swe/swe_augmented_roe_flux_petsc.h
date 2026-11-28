@@ -207,6 +207,51 @@ static void ComputeSWEAugmentedRoeFluxPointwise(const PetscReal gravity, const P
   flux_r[2] = hr * vr * unr + 0.5 * gravity * hr * hr * sn - dp[2];
 }
 
+/// Wetness weight of the blended flux (see SWEAugmentedRoeWetness in the CEED twin): 0 at or
+/// below tol, 1 at or above h_wet, C^1 smoothstep in between.
+static PetscReal AugmentedRoeWetness(const PetscReal h, const PetscReal tol, const PetscReal h_wet) {
+  if (h <= tol) return 0.0;
+  if (h >= h_wet) return 1.0;
+  const PetscReal s = (h - tol) / (h_wet - tol);
+  return s * s * (3.0 - 2.0 * s);
+}
+
+/// Augmented Roe fluxes with a continuous dry switch (see SWERiemannFlux_AugmentedRoeBlended in
+/// the CEED twin): sides with depths in (tol, h_wet) are evaluated both as they are and as dry,
+/// and the fluxes are combined with the wetness weights. For h_wet <= tol this is
+/// ComputeSWEAugmentedRoeFluxPointwise.
+static void ComputeSWEAugmentedRoeFluxBlendedPointwise(const PetscReal gravity, const PetscReal tol, const PetscReal hl, const PetscReal ul,
+                                                       const PetscReal vl, const PetscReal zl, const PetscReal hr, const PetscReal ur,
+                                                       const PetscReal vr, const PetscReal zr, const PetscReal sn, const PetscReal cn,
+                                                       const PetscInt positivity, const PetscReal clamp_l, const PetscReal clamp_r,
+                                                       const PetscReal h_wet, PetscReal flux_l[3], PetscReal flux_r[3], PetscReal *amax) {
+  if (!(h_wet > tol)) {
+    ComputeSWEAugmentedRoeFluxPointwise(gravity, tol, hl, ul, vl, zl, hr, ur, vr, zr, sn, cn, positivity, clamp_l, clamp_r, flux_l, flux_r, amax);
+    return;
+  }
+  const PetscReal wl = AugmentedRoeWetness(hl, tol, h_wet), wr = AugmentedRoeWetness(hr, tol, h_wet);
+  for (PetscInt j = 0; j < 3; j++) flux_l[j] = flux_r[j] = 0.0;
+  *amax = 0.0;
+  for (PetscInt a = 0; a < 2; a++) {  // a = 0: left as it is, a = 1: left dry
+    const PetscReal weight_l = a ? 1.0 - wl : wl;
+    if (weight_l == 0.0) continue;
+    for (PetscInt b = 0; b < 2; b++) {  // b = 0: right as it is, b = 1: right dry
+      const PetscReal weight = weight_l * (b ? 1.0 - wr : wr);
+      if (weight == 0.0 || (a && b)) continue;
+      const PetscReal h1 = a ? 0.0 : hl, u1 = a ? 0.0 : ul, v1 = a ? 0.0 : vl;
+      const PetscReal h2 = b ? 0.0 : hr, u2 = b ? 0.0 : ur, v2 = b ? 0.0 : vr;
+      if (!(h1 > tol || h2 > tol)) continue;
+      PetscReal fl[3], fr[3], am;
+      ComputeSWEAugmentedRoeFluxPointwise(gravity, tol, h1, u1, v1, zl, h2, u2, v2, zr, sn, cn, positivity, clamp_l, clamp_r, fl, fr, &am);
+      for (PetscInt j = 0; j < 3; j++) {
+        flux_l[j] += weight * fl[j];
+        flux_r[j] += weight * fr[j];
+      }
+      if (am > *amax) *amax = am;
+    }
+  }
+}
+
 /// Computes augmented Roe fluxes on a set of edges.
 /// @param [in]  datal    left states (h, u, v) on the edges
 /// @param [in]  datar    right states (h, u, v) on the edges
@@ -215,23 +260,24 @@ static void ComputeSWEAugmentedRoeFluxPointwise(const PetscReal gravity, const P
 /// @param [in]  tiny_h   depth below which a cell is considered dry
 /// @param [in]  positivity bed-source limiting: 0 none, 1 SERGHEI's dt clamp, 2 dt-free clamp
 /// @param [in]  clamp_l, clamp_r per-edge coefficients A/(2 L dt) of SERGHEI's clamp (positivity 1)
+/// @param [in]  h_wet    upper end of the dry band of the blended flux (<= tiny_h: no blending)
 /// @param [out] fluxes_l fluxes seen by the left cells (length 3*N)
 /// @param [out] fluxes_r fluxes seen by the right cells (length 3*N)
 /// @param [out] amax     maximum wave speeds on the edges (length N)
 /// @return 0 on success, or a non-zero error code on failure
 static PetscErrorCode ComputeSWEAugmentedRoeFlux(RiemannStateData *datal, RiemannStateData *datar, const PetscReal *zl, const PetscReal *zr,
                                                  const PetscReal *sn, const PetscReal *cn, const PetscReal tiny_h, const PetscInt positivity,
-                                                 const PetscReal *clamp_l, const PetscReal *clamp_r, PetscReal *fluxes_l, PetscReal *fluxes_r,
-                                                 PetscReal *amax) {
+                                                 const PetscReal *clamp_l, const PetscReal *clamp_r, const PetscReal h_wet, PetscReal *fluxes_l,
+                                                 PetscReal *fluxes_r, PetscReal *amax) {
   PetscFunctionBeginUser;
 
   PetscAssert(datal->num_states == datar->num_states, PETSC_COMM_WORLD, PETSC_ERR_ARG_SIZ, "Size of data left and right of edges is not the same!");
 
   for (PetscInt i = 0; i < datal->num_states; ++i) {
     if (datal->h[i] > tiny_h || datar->h[i] > tiny_h) {
-      ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, tiny_h, datal->h[i], datal->u[i], datal->v[i], zl[i], datar->h[i], datar->u[i], datar->v[i], zr[i],
-                                          sn[i], cn[i], positivity, clamp_l ? clamp_l[i] : 0.0, clamp_r ? clamp_r[i] : 0.0, &fluxes_l[3 * i],
-                                          &fluxes_r[3 * i], &amax[i]);
+      ComputeSWEAugmentedRoeFluxBlendedPointwise(GRAVITY, tiny_h, datal->h[i], datal->u[i], datal->v[i], zl[i], datar->h[i], datar->u[i], datar->v[i],
+                                                 zr[i], sn[i], cn[i], positivity, clamp_l ? clamp_l[i] : 0.0, clamp_r ? clamp_r[i] : 0.0, h_wet,
+                                                 &fluxes_l[3 * i], &fluxes_r[3 * i], &amax[i]);
     } else {
       for (PetscInt j = 0; j < 3; j++) fluxes_l[3 * i + j] = fluxes_r[3 * i + j] = 0.0;
       amax[i] = 0.0;

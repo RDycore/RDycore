@@ -288,17 +288,23 @@ static void TestBoundaryJacobianVsFD(void **state) {
 // residual Q-function for one edge, using weights w_L = -1, w_R = +1 so that
 // cell_L = -G_L and cell_R = G_R.
 // augmented Roe bed-source limiting used by the edge-scheme tests (0 none, 2 dt-free clamp)
-static CeedInt augroe_positivity = 0;
+static CeedInt    augroe_positivity = 0;
+static CeedScalar augroe_h_wet      = 0.0;  // dry band of the blended augmented Roe flux (0: off)
 
 static void EdgeFluxesFromQFunction(int scheme, SWEState qL, SWEState qR, PetscReal zL, PetscReal zR, PetscReal sn, PetscReal cn, PetscReal h_anuga,
                                     PetscReal GL[3], PetscReal GR[3]) {
-  struct SWEContext_ ctx = {
-      .dtime = 1.0, .tiny_h = TINY_H, .h_anuga_regular = h_anuga, .gravity = G, .xq2018_threshold = 0.0, .augroe_positivity = augroe_positivity};
-  CeedScalar        geom[6] = {sn, cn, -1.0, 1.0, zL, zR};
-  CeedScalar        ql[3] = {qL.h, qL.hu, qL.hv}, qr[3] = {qR.h, qR.hu, qR.hv};
-  CeedScalar        cl[3], cr[3], fl[3], cnum[2];
-  const CeedScalar *in[3]  = {geom, ql, qr};
-  CeedScalar       *out[4] = {cl, cr, fl, cnum};
+  struct SWEContext_ ctx     = {.dtime             = 1.0,
+                                .tiny_h            = TINY_H,
+                                .h_anuga_regular   = h_anuga,
+                                .gravity           = G,
+                                .xq2018_threshold  = 0.0,
+                                .augroe_positivity = augroe_positivity,
+                                .augroe_h_wet      = augroe_h_wet};
+  CeedScalar         geom[6] = {sn, cn, -1.0, 1.0, zL, zR};
+  CeedScalar         ql[3] = {qL.h, qL.hu, qL.hv}, qr[3] = {qR.h, qR.hu, qR.hv};
+  CeedScalar         cl[3], cr[3], fl[3], cnum[2];
+  const CeedScalar  *in[3]  = {geom, ql, qr};
+  CeedScalar        *out[4] = {cl, cr, fl, cnum};
   if (scheme == 1) SWEFlux_HydroRecon_Roe(&ctx, 1, in, out);
   else SWEFlux_AugmentedRoe(&ctx, 1, in, out);
   for (int i = 0; i < 3; i++) {
@@ -310,7 +316,7 @@ static void EdgeFluxesFromQFunction(int scheme, SWEState qL, SWEState qR, PetscR
 static void EdgeJacobian(int scheme, SWEState qL, SWEState qR, PetscReal zL, PetscReal zR, PetscReal sn, PetscReal cn, PetscReal h_anuga,
                          PetscReal GL[3], PetscReal GR[3], PetscReal J[4][3][3]) {
   if (scheme == 1) SWEEdgeFluxJacobian_HydroRecon(G, TINY_H, h_anuga, qL, qR, zL, zR, sn, cn, 0, GL, GR, J);
-  else SWEEdgeFluxJacobian_AugmentedRoe(G, TINY_H, h_anuga, qL, qR, zL, zR, sn, cn, augroe_positivity, GL, GR, J);
+  else SWEEdgeFluxJacobian_AugmentedRoe(G, TINY_H, h_anuga, qL, qR, zL, zR, sn, cn, augroe_positivity, augroe_h_wet, GL, GR, J);
 }
 
 // HR and augmented Roe: the Jacobian routine reproduces the residual Q-function's fluxes, and its
@@ -384,6 +390,63 @@ static void TestAugmentedRoeJacobianVsFD(void **state) { TestEdgeSchemeJacobianV
 // augmented Roe with the dt-free bed-source clamp used by the implicit solver: random states, plus
 // the Houston1km edge (a shallow cell on a 0.27 m bed step), where the clamp is active and changes
 // the flux
+// augmented Roe with the dt-free clamp and the continuous dry switch (dry band (tiny_h, h_wet)),
+// as used by the implicit solver, on the Houston1km edge between a drying upper cell (bed 16.53 m)
+// and a 0.82 m deep cell below a 1.17 m bed step. Without the band the deep cell's momentum flux
+// jumps as the upper cell's depth crosses tiny_h; with it the fluxes are continuous, and the
+// Jacobian agrees with central differences inside the band.
+static void TestAugmentedRoeDryBandVsFD(void **state) {
+  const PetscReal zL = 16.5333, zR = 15.3667, sn = 1.0, cn = 0.0, h_anuga = 1e-3;
+  const SWEState  qR = {0.8175, 0.6510, 0.0600};
+  augroe_positivity  = 2;
+
+  // the jump across tiny_h without the band, and its absence with it
+  for (int band = 0; band < 2; band++) {
+    augroe_h_wet = band ? 1e-5 : 0.0;
+    PetscReal GLp[3], GRp[3], GLm[3], GRm[3];
+    EdgeFluxesFromQFunction(2, (SWEState){TINY_H * (1.0 + 1e-6), -2.1e-8, 4.0e-8}, qR, zL, zR, sn, cn, h_anuga, GLp, GRp);
+    EdgeFluxesFromQFunction(2, (SWEState){TINY_H * (1.0 - 1e-6), -2.1e-8, 4.0e-8}, qR, zL, zR, sn, cn, h_anuga, GLm, GRm);
+    PetscReal jump = fabs(GRp[2] - GRm[2]);
+    print_message("dry band %g: jump of the deep cell's momentum flux across tiny_h = %.3e\n", augroe_h_wet, jump);
+    if (band) assert_true(jump < 1e-9);
+    else assert_true(jump > 1e-3);
+  }
+
+  // Jacobian vs central differences with the upper cell inside the band
+  augroe_h_wet          = 1e-5;
+  const PetscReal hls[] = {2e-7, 1e-6, 4e-6, 9e-6};
+  for (size_t k = 0; k < sizeof(hls) / sizeof(hls[0]); k++) {
+    SWEState  qL = {hls[k], -0.2 * hls[k], 0.4 * hls[k]};
+    PetscReal GL[3], GR[3], J[4][3][3];
+    EdgeJacobian(2, qL, qR, zL, zR, sn, cn, h_anuga, GL, GR, J);
+    PetscReal u[6] = {qL.h, qL.hu, qL.hv, qR.h, qR.hu, qR.hv};
+    for (int c = 0; c < 6; c++) {
+      PetscReal eps = 1e-4 * ((c < 3) ? hls[k] : fmax(1e-3, fabs(u[c]))), up[6], um[6];
+      for (int j = 0; j < 6; j++) up[j] = um[j] = u[j];
+      up[c] += eps;
+      um[c] -= eps;
+      PetscReal GLp[3], GRp[3], GLm[3], GRm[3];
+      EdgeFluxesFromQFunction(2, (SWEState){up[0], up[1], up[2]}, (SWEState){up[3], up[4], up[5]}, zL, zR, sn, cn, h_anuga, GLp, GRp);
+      EdgeFluxesFromQFunction(2, (SWEState){um[0], um[1], um[2]}, (SWEState){um[3], um[4], um[5]}, zL, zR, sn, cn, h_anuga, GLm, GRm);
+      for (int i = 0; i < 3; i++) {
+        PetscReal fdL = (GLp[i] - GLm[i]) / (2.0 * eps), fdR = (GRp[i] - GRm[i]) / (2.0 * eps);
+        PetscReal anL = (c < 3) ? J[0][i][c] : J[1][i][c - 3], anR = (c < 3) ? J[2][i][c] : J[3][i][c - 3];
+        PetscReal scL = fmax(1.0, fabs(fdL)), scR = fmax(1.0, fabs(fdR));
+        if (!(fabs(fdL - anL) < 1e-4 * scL) || !(fabs(fdR - anR) < 1e-4 * scR)) {
+          print_message("dry-band Jacobian mismatch, h_L = %g, row %d, column %d: G_L analytic %.10e FD %.10e, G_R analytic %.10e FD %.10e\n", hls[k],
+                        i, c, anL, fdL, anR, fdR);
+          fail();
+        }
+      }
+    }
+  }
+
+  // random states with the band on (most lie outside it, where the blend is inactive)
+  TestEdgeSchemeJacobianVsFD(2);
+  augroe_h_wet      = 0.0;
+  augroe_positivity = 0;
+}
+
 static void TestAugmentedRoeSpeedClampJacobianVsFD(void **state) {
   augroe_positivity = 2;
   TestEdgeSchemeJacobianVsFD(2);
@@ -523,11 +586,11 @@ int main(int argc, char *argv[]) {
   argc_                           = argc;
   argv_                           = argv;
   const struct CMUnitTest tests[] = {
-      cmocka_unit_test(TestRoeFluxJacobianVsFD),        cmocka_unit_test(TestRoeFluxJacobianConsistency),
-      cmocka_unit_test(TestSourceJacobianVsFD),         cmocka_unit_test(TestBoundaryJacobianVsFD),
-      cmocka_unit_test(TestHydroReconJacobianVsFD),     cmocka_unit_test(TestHydroReconFlatBedIsRoe),
-      cmocka_unit_test(TestAugmentedRoeJacobianVsFD),   cmocka_unit_test(TestAugmentedRoeSpeedClampJacobianVsFD),
-      cmocka_unit_test(TestHydroReconPetscVariantVsFD),
+      cmocka_unit_test(TestRoeFluxJacobianVsFD),      cmocka_unit_test(TestRoeFluxJacobianConsistency),
+      cmocka_unit_test(TestSourceJacobianVsFD),       cmocka_unit_test(TestBoundaryJacobianVsFD),
+      cmocka_unit_test(TestHydroReconJacobianVsFD),   cmocka_unit_test(TestHydroReconFlatBedIsRoe),
+      cmocka_unit_test(TestAugmentedRoeJacobianVsFD), cmocka_unit_test(TestAugmentedRoeSpeedClampJacobianVsFD),
+      cmocka_unit_test(TestAugmentedRoeDryBandVsFD),  cmocka_unit_test(TestHydroReconPetscVariantVsFD),
   };
   return cmocka_run_group_tests(tests, Setup, Teardown);
 }
