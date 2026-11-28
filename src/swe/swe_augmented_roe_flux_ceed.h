@@ -20,8 +20,12 @@
 //
 // Differences from SERGHEI:
 //   * friction is not folded into the bed-source wave strength beta
-//   * the dt-dependent wet-wet subcritical clamp is omitted (RDycore runs with a
-//     fixed dt that is assumed to satisfy the CFL condition)
+//   * the dt-dependent wet-wet subcritical clamp is applied only when the
+//     caller passes positive clamp coefficients (explicit time stepping); the
+//     implicit solver passes zero, since the clamp makes the residual depend on
+//     dt and non-smooth
+//   * SERGHEI's dx is replaced on each side by A/L (cell area over edge length),
+//     which gives the same update dt/dx*flux on an unstructured mesh
 //   * divisions by lambda_1 and lambda_3 in the intermediate depths are guarded
 
 // fluctuations with a magnitude below this value are zeroed
@@ -40,13 +44,16 @@
 /// @param [in]  hl, ul, vl, zl left depth, velocities, and bed elevation
 /// @param [in]  hr, ur, vr, zr right depth, velocities, and bed elevation
 /// @param [in]  sn, cn  sine and cosine of the edge normal angle
+/// @param [in]  clamp_l, clamp_r coefficients A/(2 L dt) of the wet-wet subcritical clamp for
+///                      the left and right cells (SERGHEI's dx/(2 dt)); zero or negative disables it
 /// @param [out] dm      fluctuation D- sent to the left cell
 /// @param [out] dp      fluctuation D+ sent to the right cell
 /// @param [out] amax    maximum wave speed |u~n| + c~
 CEED_QFUNCTION_HELPER void SWEAugmentedRoeFluctuations(const CeedScalar gravity, const CeedScalar tol, const CeedScalar hl, const CeedScalar ul,
                                                        const CeedScalar vl, const CeedScalar zl, const CeedScalar hr, const CeedScalar ur,
                                                        const CeedScalar vr, const CeedScalar zr, const CeedScalar sn, const CeedScalar cn,
-                                                       CeedScalar dm[3], CeedScalar dp[3], CeedScalar *amax) {
+                                                       const CeedScalar clamp_l, const CeedScalar clamp_r, CeedScalar dm[3], CeedScalar dp[3],
+                                                       CeedScalar *amax) {
   const CeedScalar nx = cn, ny = sn;
   const CeedScalar sqrt_gravity = sqrt(gravity);
 
@@ -113,11 +120,20 @@ CEED_QFUNCTION_HELPER void SWEAugmentedRoeFluctuations(const CeedScalar gravity,
     hp = hr;
     if (zr + hr < zl) dzp = -hr;
   }
-  const CeedScalar beta_b  = 0.5 / ctilde * gravity * (hp - 0.5 * fabs(dzp)) * dzp;
+  CeedScalar beta_b = 0.5 / ctilde * gravity * (hp - 0.5 * fabs(dzp)) * dzp;
+
+  // SERGHEI's wet-wet subcritical correction: limit the bed-source wave so that
+  // neither cell loses more water in one step than half of what it holds (the
+  // linearized solution can otherwise drain a shallow cell on a bed step at a
+  // rate that does not vanish as its depth goes to zero)
+  const CeedScalar hstar = hl + alpha[0];
+  if (clamp_l > 0.0 && clamp_r > 0.0 && lambda[0] * lambda[2] < 0.0 && hstar > 0.0 && hl > 0.0 && hr > 0.0) {
+    beta_b = fmax(beta_b, alpha[0] * lambda[0] - hl * clamp_l);
+    beta_b = fmin(beta_b, -alpha[2] * lambda[2] + hr * clamp_r);
+  }
   const CeedScalar beta[3] = {beta_b, 0.0, -beta_b};
 
   // intermediate depths, guarding against vanishing eigenvalues
-  const CeedScalar hstar  = hl + alpha[0];
   const CeedScalar eig_lo = AUGMENTED_ROE_EIG_EPS_CEED * ctilde;
   int              l1_neg = (fabs(lambda[0]) > eig_lo) && (hstar - beta[0] / lambda[0] < -tol);
   int              l2_neg = (fabs(lambda[2]) > eig_lo) && (hstar + beta[2] / lambda[2] < -tol);
@@ -173,10 +189,11 @@ CEED_QFUNCTION_HELPER void SWEAugmentedRoeFluctuations(const CeedScalar gravity,
 /// and receive momentum through it on a wet/dry edge. Velocities use the same ANUGA regularization as
 /// SWERiemannFlux_Roe, and the momenta h*u, h*v formed from them are used
 /// consistently in F_n and in the jumps. At least one of qL.h, qR.h must exceed
-/// tiny_h.
+/// tiny_h. clamp_l and clamp_r are the wet-wet subcritical clamp coefficients
+/// A/(2 L dt) (see SWEAugmentedRoeFluctuations); pass 0 to disable the clamp.
 CEED_QFUNCTION_HELPER void SWERiemannFlux_AugmentedRoe(const CeedScalar gravity, const CeedScalar tiny_h, const CeedScalar h_anuga, SWEState qL,
-                                                       SWEState qR, CeedScalar zL, CeedScalar zR, CeedScalar sn, CeedScalar cn, CeedScalar flux_L[3],
-                                                       CeedScalar flux_R[3], CeedScalar *amax) {
+                                                       SWEState qR, CeedScalar zL, CeedScalar zR, CeedScalar sn, CeedScalar cn, CeedScalar clamp_l,
+                                                       CeedScalar clamp_r, CeedScalar flux_L[3], CeedScalar flux_R[3], CeedScalar *amax) {
   const CeedScalar hl = (qL.h > tiny_h) ? qL.h : 0.0, hr = (qR.h > tiny_h) ? qR.h : 0.0;
 
   const CeedScalar denom_l = hl * hl + h_anuga * h_anuga;
@@ -188,7 +205,7 @@ CEED_QFUNCTION_HELPER void SWERiemannFlux_AugmentedRoe(const CeedScalar gravity,
   const CeedScalar vr = (hr > tiny_h) ? qR.hv * hr / denom_r : 0.0;
 
   CeedScalar dm[3], dp[3];
-  SWEAugmentedRoeFluctuations(gravity, tiny_h, hl, ul, vl, zL, hr, ur, vr, zR, sn, cn, dm, dp, amax);
+  SWEAugmentedRoeFluctuations(gravity, tiny_h, hl, ul, vl, zL, hr, ur, vr, zR, sn, cn, clamp_l, clamp_r, dm, dp, amax);
 
   const CeedScalar unl = ul * cn + vl * sn;
   const CeedScalar unr = ur * cn + vr * sn;

@@ -11,6 +11,7 @@ struct SWEContext_ {
   CeedScalar h_anuga_regular;
   CeedScalar gravity;
   CeedScalar xq2018_threshold;
+  CeedScalar wetwet_clamp;  // 1: apply the augmented Roe wet-wet subcritical clamp (explicit runs), 0: off
 };
 
 struct SWEState_ {

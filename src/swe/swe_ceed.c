@@ -33,6 +33,7 @@ PetscErrorCode CreateSWEQFunctionContext(Ceed ceed, const RDyConfig config, Ceed
   swe_ctx->gravity          = 9.806;
   swe_ctx->xq2018_threshold = config.physics.flow.source.xq2018_threshold;
   swe_ctx->h_anuga_regular  = config.physics.flow.h_anuga_regular;
+  swe_ctx->wetwet_clamp     = TemporalIsImplicit(config.numerics.temporal) ? 0.0 : 1.0;
 
   PetscCallCEED(CeedQFunctionContextCreate(ceed, qf_context));
   PetscCallCEED(CeedQFunctionContextSetData(*qf_context, CEED_MEM_HOST, CEED_USE_POINTER, sizeof(*swe_ctx), swe_ctx));

@@ -51,6 +51,8 @@ CEED_QFUNCTION(SWEFlux_AugmentedRoe)(void *ctx, CeedInt Q, const CeedScalar *con
   const CeedScalar tiny_h  = context->tiny_h;
   const CeedScalar h_anuga = context->h_anuga_regular;
   const CeedScalar gravity = context->gravity;
+  // SERGHEI's wet-wet subcritical clamp needs dt, so it is used only in explicit runs
+  const CeedScalar use_clamp = (context->wetwet_clamp > 0.0 && dt > 0.0) ? 1.0 : 0.0;
 
   for (CeedInt i = 0; i < Q; i++) {
     SWEState qL = {q_L[0][i], q_L[1][i], q_L[2][i]};
@@ -58,8 +60,11 @@ CEED_QFUNCTION(SWEFlux_AugmentedRoe)(void *ctx, CeedInt Q, const CeedScalar *con
 
     if (qL.h > tiny_h || qR.h > tiny_h) {
       CeedScalar flux_L[3], flux_R[3], amax;
+      // clamp coefficients A/(2 L dt) for the left and right cells
+      const CeedScalar clamp_l = use_clamp > 0.0 ? -0.5 / (geom[HR_INTERIOR_NEG_L_OVER_AL][i] * dt) : 0.0;
+      const CeedScalar clamp_r = use_clamp > 0.0 ? 0.5 / (geom[HR_INTERIOR_L_OVER_AR][i] * dt) : 0.0;
       SWERiemannFlux_AugmentedRoe(gravity, tiny_h, h_anuga, qL, qR, geom[HR_INTERIOR_ZC_LEFT][i], geom[HR_INTERIOR_ZC_RIGHT][i],
-                                  geom[HR_INTERIOR_SN][i], geom[HR_INTERIOR_CN][i], flux_L, flux_R, &amax);
+                                  geom[HR_INTERIOR_SN][i], geom[HR_INTERIOR_CN][i], clamp_l, clamp_r, flux_L, flux_R, &amax);
       for (CeedInt j = 0; j < 3; j++) {
         cell_L[j][i]   = flux_L[j] * geom[HR_INTERIOR_NEG_L_OVER_AL][i];
         cell_R[j][i]   = flux_R[j] * geom[HR_INTERIOR_L_OVER_AR][i];

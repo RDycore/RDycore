@@ -1251,11 +1251,15 @@ typedef struct {
   RDyMesh             *mesh;
   PetscReal            tiny_h;
   PetscReal            h_anuga_regular;
-  PetscReal           *zl, *zr;       // bed elevations of the left/right cells of each interior edge
-  RiemannStateData     left_states;   // "left" states on interior edges
-  RiemannStateData     right_states;  // "right" states on interior edges
-  RiemannEdgeData      edges;         // edge geometry, fluxes seen by left cells, and wave speeds
-  PetscReal           *fluxes_r;      // fluxes seen by right cells
+  PetscReal           *zl, *zr;                // bed elevations of the left/right cells of each interior edge
+  PetscBool            wetwet_clamp;           // apply SERGHEI's wet-wet subcritical clamp (explicit time stepping only)
+  PetscReal           *al_over_l, *ar_over_l;  // A_L/L and A_R/L on each interior edge
+  PetscReal           *clamp_l, *clamp_r;      // clamp coefficients A/(2 L dt), updated when dt changes
+  PetscReal            clamp_dt;               // time step for which clamp_l/clamp_r were computed
+  RiemannStateData     left_states;            // "left" states on interior edges
+  RiemannStateData     right_states;           // "right" states on interior edges
+  RiemannEdgeData      edges;                  // edge geometry, fluxes seen by left cells, and wave speeds
+  PetscReal           *fluxes_r;               // fluxes seen by right cells
   OperatorDiagnostics *diagnostics;
 } InteriorFluxAugRoeOperator;
 
@@ -1312,8 +1316,19 @@ static PetscErrorCode ApplyInteriorFluxAugRoe(void *context, PetscOperatorFields
     datar->v[e] = (h_R > tiny_h) ? u_ptr[n_dof * r + 2] * h_R / denom_R : 0.0;
   }
 
+  // wet-wet subcritical clamp coefficients A/(2 L dt)
+  PetscBool use_clamp = (op->wetwet_clamp && dt > 0.0) ? PETSC_TRUE : PETSC_FALSE;
+  if (use_clamp && op->clamp_dt != dt) {
+    for (PetscInt e = 0; e < mesh->num_internal_edges; e++) {
+      op->clamp_l[e] = 0.5 * op->al_over_l[e] / dt;
+      op->clamp_r[e] = 0.5 * op->ar_over_l[e] / dt;
+    }
+    op->clamp_dt = dt;
+  }
+
   // compute the left and right fluxes (zero on edges between dry cells)
-  PetscCall(ComputeSWEAugmentedRoeFlux(datal, datar, op->zl, op->zr, data_edge->sn, data_edge->cn, tiny_h, fluxes_l, fluxes_r, amax));
+  PetscCall(ComputeSWEAugmentedRoeFlux(datal, datar, op->zl, op->zr, data_edge->sn, data_edge->cn, tiny_h, use_clamp ? op->clamp_l : NULL,
+                                       use_clamp ? op->clamp_r : NULL, fluxes_l, fluxes_r, amax));
 
   // accumulate fluxes into the left and right cells
   for (PetscInt e = 0; e < mesh->num_internal_edges; e++) {
@@ -1368,6 +1383,7 @@ static PetscErrorCode DestroyInteriorFluxAugRoe(void *context) {
   PetscCall(DestroyRiemannEdgeData(op->edges));
   PetscCall(PetscFree(op->fluxes_r));
   PetscCall(PetscFree2(op->zl, op->zr));
+  PetscCall(PetscFree4(op->al_over_l, op->ar_over_l, op->clamp_l, op->clamp_r));
   PetscCall(PetscFree(op));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -1387,6 +1403,8 @@ PetscErrorCode CreatePetscSWEInteriorFluxAugRoeOperator(RDyMesh *mesh, const RDy
       .diagnostics     = diagnostics,
       .tiny_h          = config.physics.flow.tiny_h,
       .h_anuga_regular = config.physics.flow.h_anuga_regular,
+      .wetwet_clamp    = TemporalIsImplicit(config.numerics.temporal) ? PETSC_FALSE : PETSC_TRUE,
+      .clamp_dt        = -1.0,
   };
 
   // allocate Riemann data structures
@@ -1403,15 +1421,19 @@ PetscErrorCode CreatePetscSWEInteriorFluxAugRoeOperator(RDyMesh *mesh, const RDy
   // copy edge geometry and bed elevations of the cells on either side
   RDyEdges *edges = &mesh->edges;
   PetscCall(PetscCalloc2(mesh->num_internal_edges, &op->zl, mesh->num_internal_edges, &op->zr));
+  PetscCall(PetscCalloc4(mesh->num_internal_edges, &op->al_over_l, mesh->num_internal_edges, &op->ar_over_l, mesh->num_internal_edges, &op->clamp_l,
+                         mesh->num_internal_edges, &op->clamp_r));
   for (PetscInt e = 0; e < mesh->num_internal_edges; e++) {
     PetscInt edge_id       = edges->internal_edge_ids[e];
     PetscInt left_cell_id  = edges->cell_ids[2 * edge_id];
     PetscInt right_cell_id = edges->cell_ids[2 * edge_id + 1];
     if (right_cell_id != -1) {
-      op->edges.cn[e] = edges->cn[edge_id];
-      op->edges.sn[e] = edges->sn[edge_id];
-      op->zl[e]       = zc[left_cell_id];
-      op->zr[e]       = zc[right_cell_id];
+      op->edges.cn[e]  = edges->cn[edge_id];
+      op->edges.sn[e]  = edges->sn[edge_id];
+      op->zl[e]        = zc[left_cell_id];
+      op->zr[e]        = zc[right_cell_id];
+      op->al_over_l[e] = mesh->cells.areas[left_cell_id] / edges->lengths[edge_id];
+      op->ar_over_l[e] = mesh->cells.areas[right_cell_id] / edges->lengths[edge_id];
     }
   }
   PetscCall(PetscFree(zc));
