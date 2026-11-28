@@ -1270,6 +1270,12 @@ static PetscErrorCode PositivityPostCheck(SNESLineSearch ls, Vec X, Vec Y, Vec W
     }
   }
   PetscCall(VecRestoreArray(W, &w));
+  // the line search recomputes the residual (a collective operation) when changed_W is true,
+  // so every rank must return the same value; otherwise ranks that clipped no cell skip ahead
+  // to the next collective and the run deadlocks
+  PetscMPIInt changed = *changed_W ? 1 : 0;
+  PetscCallMPI(MPI_Allreduce(MPI_IN_PLACE, &changed, 1, MPI_INT, MPI_MAX, PetscObjectComm((PetscObject)W)));
+  *changed_W = changed ? PETSC_TRUE : PETSC_FALSE;
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
