@@ -35,6 +35,7 @@ CEED_QFUNCTION_HELPER CeedScalar ComputeDhv(CeedScalar zv_beg, CeedScalar zv_end
 #pragma clang diagnostic ignored "-Wvla"
 
 // supported Riemann solver types
+#include "swe_critical_outflow_ceed.h"
 #include "swe_roe_flux_ceed.h"
 #ifndef RIEMANN_FLUX_TYPE_DEFINED
 #define RIEMANN_FLUX_TYPE_DEFINED
@@ -249,9 +250,12 @@ CEED_QFUNCTION_HELPER int SWEBoundaryFlux_Outflow(void *ctx, CeedInt Q, const Ce
         default:
           return 1;
       }
+      // turn the outflow flux on continuously as q turns outward (SWECriticalOutflowWeight)
+      CeedScalar       dw_dh, dw_dq;
+      const CeedScalar w = SWECriticalOutflowWeight(gravity, qL.h, q, context->outflow_band, &dw_dh, &dw_dq);
       for (CeedInt j = 0; j < 3; j++) {
-        cell_L[j][i]    = flux[j] * geom[2][i];
-        inst_flux[j][i] = flux[j];
+        cell_L[j][i]    = w * flux[j] * geom[2][i];
+        inst_flux[j][i] = w * flux[j];
       }
       courant_num[0][i] = -amax * geom[2][i] * dt;
     } else {

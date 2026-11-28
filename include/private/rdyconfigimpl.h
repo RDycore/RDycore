@@ -95,6 +95,8 @@ typedef struct {
   RDyAugRoePositivity  augroe_positivity;  // augmented Roe positivity treatment (set from -rdy_augroe_positivity)
   PetscReal            augroe_h_wet;       // augmented Roe dry band (tiny_h, h_wet) with a continuous dry switch; <= tiny_h: off
   PetscReal            hr_h_wet;           // hydrostatic reconstruction dry band on reconstructed depths h*; <= tiny_h: off
+  PetscReal            augroe_sonic_band;  // augmented Roe sonic band (relative to c~) over which wave-sign switches are blended; 0: off
+  PetscReal            outflow_band;       // critical-outflow turn-on band (normal Froude number); 0: off
 } RDyPhysicsFlow;
 
 typedef struct {
@@ -135,6 +137,10 @@ typedef enum {
 #define IMPLICIT_DEFAULT_AUGROE_H_WET 1.0e-5
 // default upper end of the hydrostatic reconstruction dry band for implicit methods (see hr_h_wet)
 #define IMPLICIT_DEFAULT_HR_H_WET 1.0e-5
+// default augmented Roe sonic band for implicit methods (see augroe_sonic_band)
+#define IMPLICIT_DEFAULT_AUGROE_SONIC_BAND 0.2
+// default critical-outflow turn-on band for implicit methods (see outflow_band)
+#define IMPLICIT_DEFAULT_OUTFLOW_BAND 0.2
 
 // returns true if the temporal method is a fully implicit TS that requires a Jacobian
 static inline PetscBool TemporalIsImplicit(RDyNumericsTemporal t) {

@@ -942,6 +942,27 @@ static PetscErrorCode SetMissingValues(RDyConfig* config) {
     PetscCall(PetscOptionsGetReal(NULL, NULL, "-rdy_hr_dry_band", &h_wet, NULL));
     config->physics.flow.hr_h_wet = h_wet;
   }
+  // augmented Roe sonic band: the switches of the augmented Roe flux that depend on the sign of a
+  // wave speed (which cell receives the bed-source wave, SERGHEI's wet-wet clamp, the Harten-Hyman
+  // entropy fix) and the clamp's h* > 0 gate are blended over |lambda| < band * c~ (h* > -band * h~)
+  // instead of switching abruptly. The bed-source wave is finite at lambda = 0, so the hard switches
+  // make the residual discontinuous on steep supercritical edges and Newton stalls there. Implicit
+  // methods use it by default; 0 turns it off. -rdy_augroe_sonic_band <band> overrides the default.
+  {
+    PetscReal band = TemporalIsImplicit(config->numerics.temporal) ? IMPLICIT_DEFAULT_AUGROE_SONIC_BAND : 0.0;
+    PetscCall(PetscOptionsGetReal(NULL, NULL, "-rdy_augroe_sonic_band", &band, NULL));
+    config->physics.flow.augroe_sonic_band = band;
+  }
+  // critical-outflow turn-on band: the critical-outflow flux is zero for inflow and jumps to the
+  // Roe flux against a vanishing critical depth as the normal discharge q turns outward. With a
+  // band, the outflow flux is scaled by a smoothstep in q over [0, band * h sqrt(g h)] (normal
+  // Froude number 0 to band). Implicit methods use it by default; 0 turns it off.
+  // -rdy_outflow_band <band> overrides the default.
+  {
+    PetscReal band = TemporalIsImplicit(config->numerics.temporal) ? IMPLICIT_DEFAULT_OUTFLOW_BAND : 0.0;
+    PetscCall(PetscOptionsGetReal(NULL, NULL, "-rdy_outflow_band", &band, NULL));
+    config->physics.flow.outflow_band = band;
+  }
   if (config->numerics.temporal == TEMPORAL_ARK_IMEX) {
     SET_MISSING_PARAMETER(config->physics.flow.source.method, SOURCE_ARK_IMEX);
   } else if (TemporalIsImplicit(config->numerics.temporal)) {

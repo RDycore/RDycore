@@ -36,6 +36,8 @@ PetscErrorCode CreateSWEQFunctionContext(Ceed ceed, const RDyConfig config, Ceed
   swe_ctx->augroe_positivity = (CeedScalar)config.physics.flow.augroe_positivity;
   swe_ctx->augroe_h_wet      = config.physics.flow.augroe_h_wet;
   swe_ctx->hr_h_wet          = config.physics.flow.hr_h_wet;
+  swe_ctx->augroe_sonic_band = config.physics.flow.augroe_sonic_band;
+  swe_ctx->outflow_band      = config.physics.flow.outflow_band;
 
   PetscCallCEED(CeedQFunctionContextCreate(ceed, qf_context));
   PetscCallCEED(CeedQFunctionContextSetData(*qf_context, CEED_MEM_HOST, CEED_USE_POINTER, sizeof(*swe_ctx), swe_ctx));

@@ -191,13 +191,16 @@ static void Velocities(State s, PetscReal *u, PetscReal *v) {
 // bed-source limiting used by PetscFluxes/PetscFluctuations (0 none, 2 dt-free clamp); the
 // at-rest tests are run with both
 static PetscInt positivity_mode = 0;
+// sonic band of the kernels under test (0: hard wave-sign switches)
+static PetscReal sonic_band_mode = 0.0;
 
 // computes the PETSc-kernel fluxes for the given states and normal
 static void PetscFluxes(State L, State R, PetscReal sn, PetscReal cn, PetscReal flux_l[3], PetscReal flux_r[3], PetscReal *amax) {
   PetscReal ul, vl, ur, vr;
   Velocities(L, &ul, &vl);
   Velocities(R, &ur, &vr);
-  ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, sn, cn, positivity_mode, 0.0, 0.0, flux_l, flux_r, amax);
+  ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, sn, cn, positivity_mode, 0.0, 0.0, sonic_band_mode, flux_l,
+                                      flux_r, amax);
 }
 
 // computes the PETSc-kernel fluctuations for the given states and normal, with
@@ -208,7 +211,7 @@ static void PetscFluctuationsClamped(State L, State R, PetscReal sn, PetscReal c
   Velocities(L, &ul, &vl);
   Velocities(R, &ur, &vr);
   ComputeSWEAugmentedRoeFluctuationsPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, sn, cn, (clamp_l > 0.0) ? 1 : positivity_mode,
-                                              clamp_l, clamp_r, dm, dp, &amax);
+                                              clamp_l, clamp_r, sonic_band_mode, dm, dp, &amax);
 }
 
 // computes the PETSc-kernel fluctuations for the given states and normal (no clamp)
@@ -449,9 +452,9 @@ static void TestSergheiParityWithClamp(void **state) {
     Velocities(R, &ur, &vr);
     SWEState   qL = {L.h, L.hu, L.hv}, qR = {R.h, R.hu, R.hv};
     CeedScalar ceed_flux_l[3], ceed_flux_r[3], ceed_amax, petsc_flux_l[3], petsc_flux_r[3], petsc_amax;
-    SWERiemannFlux_AugmentedRoe(GRAVITY, TINY_H, 0.0, qL, qR, L.z, R.z, 0.0, 1.0, 1, clamp, clamp, ceed_flux_l, ceed_flux_r, &ceed_amax);
-    ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 0.0, 1.0, 1, clamp, clamp, petsc_flux_l, petsc_flux_r,
-                                        &petsc_amax);
+    SWERiemannFlux_AugmentedRoe(GRAVITY, TINY_H, 0.0, qL, qR, L.z, R.z, 0.0, 1.0, 1, clamp, clamp, 0.0, ceed_flux_l, ceed_flux_r, &ceed_amax);
+    ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 0.0, 1.0, 1, clamp, clamp, 0.0, petsc_flux_l,
+                                        petsc_flux_r, &petsc_amax);
 
     PetscReal scale = 1.0 + 0.5 * GRAVITY * (L.h * L.h + R.h * R.h) + fabs(L.hu) + fabs(L.hv) + fabs(R.hu) + fabs(R.hv);
     for (int j = 0; j < 3; j++) {
@@ -477,8 +480,8 @@ static void TestShallowCellOnBedStep(void **state) {
     PetscReal ul, vl, ur, vr, flux_l[3], flux_r[3], amax, flux0_l[3], flux0_r[3];
     Velocities(L, &ul, &vl);
     Velocities(R, &ur, &vr);
-    ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 1.0, 0.0, 1, clamp, clamp, flux_l, flux_r, &amax);
-    ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 1.0, 0.0, 0, 0.0, 0.0, flux0_l, flux0_r, &amax);
+    ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 1.0, 0.0, 1, clamp, clamp, 0.0, flux_l, flux_r, &amax);
+    ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 1.0, 0.0, 0, 0.0, 0.0, 0.0, flux0_l, flux0_r, &amax);
     assert_true(flux0_l[0] > 0.03);                  // unclamped: drains regardless of depth
     assert_true(flux_l[0] * dt * Ledge / A <= L.h);  // clamped: cannot overdraw the left cell
   }
@@ -496,7 +499,7 @@ static void TestSpeedClampVanishingOutflow(void **state) {
     PetscReal ul, vl, ur, vr, flux_l[3], flux_r[3], amax;
     Velocities(L, &ul, &vl);
     Velocities(R, &ur, &vr);
-    ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 1.0, 0.0, 2, 0.0, 0.0, flux_l, flux_r, &amax);
+    ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 1.0, 0.0, 2, 0.0, 0.0, 0.0, flux_l, flux_r, &amax);
     // |lambda_1| <= |u~_n| + c~ <= amax
     assert_true(flux_l[0] <= L.h * (fabs(vl) + amax) + 1e-14);
   }
@@ -546,9 +549,10 @@ static void TestDryBandBlend(void **state) {
     SWEState   qL = {L.h, L.hu, L.hv}, qR = {R.h, R.hu, R.hv};
     CeedScalar cfl[3], cfr[3], camax;
     PetscReal  pfl[3], pfr[3], pamax, ofl[3], ofr[3], oamax;
-    SWERiemannFlux_AugmentedRoeBlended(GRAVITY, TINY_H, 0.0, qL, qR, L.z, R.z, 0.0, 1.0, 2, 0.0, 0.0, h_wet, cfl, cfr, &camax);
-    ComputeSWEAugmentedRoeFluxBlendedPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 0.0, 1.0, 2, 0.0, 0.0, h_wet, pfl, pfr, &pamax);
-    ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 0.0, 1.0, 2, 0.0, 0.0, ofl, ofr, &oamax);
+    SWERiemannFlux_AugmentedRoeBlended(GRAVITY, TINY_H, 0.0, qL, qR, L.z, R.z, 0.0, 1.0, 2, 0.0, 0.0, 0.0, h_wet, cfl, cfr, &camax);
+    ComputeSWEAugmentedRoeFluxBlendedPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 0.0, 1.0, 2, 0.0, 0.0, 0.0, h_wet, pfl, pfr,
+                                               &pamax);
+    ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 0.0, 1.0, 2, 0.0, 0.0, 0.0, ofl, ofr, &oamax);
     PetscReal scale   = 1.0 + 0.5 * GRAVITY * (L.h * L.h + R.h * R.h) + fabs(L.hu) + fabs(L.hv) + fabs(R.hu) + fabs(R.hv);
     int       outside = (L.h <= TINY_H || L.h >= h_wet) && (R.h <= TINY_H || R.h >= h_wet);
     for (int j = 0; j < 3; j++) {
@@ -591,6 +595,56 @@ static void TestRotationInvariance(void **state) {
 }
 
 // 8. PETSc vs CEED kernel drift: identical outputs on the same inputs
+// 6g. sonic band (implicit default): states at rest are unchanged, and the CEED and PETSc kernels
+//     agree exactly on random states
+static void TestSonicBandAtRestAndParity(void **state) {
+  positivity_mode = 2;
+  sonic_band_mode = 0.2;
+  TestLakeAtRestWetWet(state);
+  TestShorelineAtRest(state);
+  TestLargeDepthRatioAtRest(state);
+  TestPetscCeedDrift(state);
+  sonic_band_mode = 0.0;
+  positivity_mode = 0;
+}
+
+// 6h. sonic band on an edge of the Turning_30m crop (cell 2869 -> 11037: a 0.33 m deep
+//     supercritical cell below a 1.43 m bed step, with a 0.06 m deep upper neighbour). Along the
+//     Newton direction that stalled the implicit solver, the Harten-Hyman-corrected lambda_3 passes
+//     through 0 and, without the band, the fluxes jump (the bed-source wave and the wet-wet clamp
+//     switch sides). With the band the fluxes are continuous.
+static void TestSonicBandContinuity(void **state) {
+  const PetscReal q0[6] = {0.33332005412192195, -0.8744936904132853,  -0.8968661421424838,
+                           0.06029408044169912, -0.07847342141175445, -0.05430351644801719};
+  const PetscReal dq[6] = {0.0007512822683204502, -0.003286899053532919,  0.007373651846956344,
+                           9.197440232546632e-06, -2.239975089112834e-05, -6.345682703444611e-06};
+  const PetscReal zl = 25.833333333333332, zr = 27.266666666666666, sn = 0.9683040231105331, cn = -0.24977453598787083;
+  const int       n = 20000;
+  positivity_mode   = 2;
+  for (int band = 0; band < 2; band++) {
+    sonic_band_mode    = band ? 0.2 : 0.0;
+    PetscReal max_jump = 0.0, prev[6] = {0};
+    for (int i = 0; i <= n; i++) {
+      PetscReal t = 0.01 * i / n, q[6];
+      for (int j = 0; j < 6; j++) q[j] = q0[j] + t * dq[j];
+      // velocities with the implicit solver's ANUGA regularization (h_anuga = 1e-3)
+      PetscReal dl = q[0] * q[0] + 1e-6, dr = q[3] * q[3] + 1e-6;
+      PetscReal fl[3], fr[3], amax;
+      ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, q[0], q[1] * q[0] / dl, q[2] * q[0] / dl, zl, q[3], q[4] * q[3] / dr, q[5] * q[3] / dr, zr,
+                                          sn, cn, positivity_mode, 0.0, 0.0, sonic_band_mode, fl, fr, &amax);
+      PetscReal cur[6] = {fl[0], fl[1], fl[2], fr[0], fr[1], fr[2]};
+      if (i)
+        for (int j = 0; j < 6; j++) max_jump = fmax(max_jump, fabs(cur[j] - prev[j]));
+      for (int j = 0; j < 6; j++) prev[j] = cur[j];
+    }
+    print_message("sonic band %g: largest flux change between neighbouring samples = %.3e\n", sonic_band_mode, max_jump);
+    if (band) assert_true(max_jump < 1e-5);
+    else assert_true(max_jump > 0.1);
+  }
+  sonic_band_mode = 0.0;
+  positivity_mode = 0;
+}
+
 static void TestPetscCeedDrift(void **state) {
   for (int i = 0; i < NUM_RANDOM; i++) {
     State L = RandomState(0.2, 10.0), R = RandomState(0.2, 10.0);
@@ -603,7 +657,8 @@ static void TestPetscCeedDrift(void **state) {
 
     SWEState   qL = {L.h, L.hu, L.hv}, qR = {R.h, R.hu, R.hv};
     CeedScalar ceed_flux_l[3], ceed_flux_r[3], ceed_amax;
-    SWERiemannFlux_AugmentedRoe(GRAVITY, TINY_H, 0.0, qL, qR, L.z, R.z, sn, cn, positivity_mode, 0.0, 0.0, ceed_flux_l, ceed_flux_r, &ceed_amax);
+    SWERiemannFlux_AugmentedRoe(GRAVITY, TINY_H, 0.0, qL, qR, L.z, R.z, sn, cn, positivity_mode, 0.0, 0.0, sonic_band_mode, ceed_flux_l, ceed_flux_r,
+                                &ceed_amax);
 
     for (int j = 0; j < 3; j++) {
       assert_true(flux_l[j] == ceed_flux_l[j]);
@@ -661,6 +716,8 @@ int main(int argc, char *argv[]) {
       cmocka_unit_test(TestRotationInvariance),
       cmocka_unit_test(TestPetscCeedDrift),
       cmocka_unit_test(TestZeroEigenvalueGuard),
+      cmocka_unit_test(TestSonicBandAtRestAndParity),
+      cmocka_unit_test(TestSonicBandContinuity),
   };
 
   // The last two arguments are for setup and teardown functions.

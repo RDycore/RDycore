@@ -20,12 +20,21 @@
 //   * the bed-source wave strength is limited according to `positivity`
 //     (0 none, 1 SERGHEI's dt clamp, 2 dt-free clamp; see the CEED twin)
 //   * divisions by lambda_1 and lambda_3 in the intermediate depths are guarded
+//   * with a sonic band (implicit methods), the switches that depend on the sign of a wave
+//     speed are blended continuously (see the CEED twin)
 
 // fluctuations with a magnitude below this value are zeroed
 #define AUGMENTED_ROE_ROUNDOFF 1e-14
 // relative (to c~) eigenvalue magnitude below which an intermediate state is
 // treated as admissible
 #define AUGMENTED_ROE_EIG_EPS 1e-12
+
+/// C^1 smoothstep 3 s^2 - 2 s^3 of s clipped to [0, 1]
+static inline PetscReal AugmentedRoeSmoothstep(const PetscReal s) {
+  if (s <= 0.0) return 0.0;
+  if (s >= 1.0) return 1.0;
+  return s * s * (3.0 - 2.0 * s);
+}
 
 /// Computes the augmented Roe fluctuations D- (into the left cell) and D+
 /// (into the right cell) across an edge with unit normal (cn, sn) pointing
@@ -40,14 +49,15 @@
 /// @param [in]  positivity bed-source limiting: 0 none, 1 SERGHEI's dt clamp, 2 dt-free clamp
 /// @param [in]  clamp_l, clamp_r coefficients A/(2 L dt) of SERGHEI's clamp for the left and
 ///                      right cells (SERGHEI's dx/(2 dt)); used only when positivity == 1
+/// @param [in]  sonic_band width of the sonic band relative to c~ (0: hard switches)
 /// @param [out] dm      fluctuation D- sent to the left cell
 /// @param [out] dp      fluctuation D+ sent to the right cell
 /// @param [out] amax    maximum wave speed |u~n| + c~
 static void ComputeSWEAugmentedRoeFluctuationsPointwise(const PetscReal gravity, const PetscReal tol, const PetscReal hl, const PetscReal ul,
                                                         const PetscReal vl, const PetscReal zl, const PetscReal hr, const PetscReal ur,
                                                         const PetscReal vr, const PetscReal zr, const PetscReal sn, const PetscReal cn,
-                                                        const PetscInt positivity, const PetscReal clamp_l, const PetscReal clamp_r, PetscReal dm[3],
-                                                        PetscReal dp[3], PetscReal *amax) {
+                                                        const PetscInt positivity, const PetscReal clamp_l, const PetscReal clamp_r,
+                                                        const PetscReal sonic_band, PetscReal dm[3], PetscReal dp[3], PetscReal *amax) {
   const PetscReal nx = cn, ny = sn;
   const PetscReal sqrt_gravity = PetscSqrtReal(gravity);
 
@@ -59,6 +69,7 @@ static void ComputeSWEAugmentedRoeFluctuationsPointwise(const PetscReal gravity,
   const PetscReal vtilde = (sl * vl + sr * vr) / (sl + sr);
   const PetscReal ctilde = PetscSqrtReal(gravity * htilde);
   const PetscReal un     = utilde * nx + vtilde * ny;
+  const PetscReal band   = sonic_band * ctilde;
 
   // eigenvalues
   PetscReal lambda[3]  = {un - ctilde, un, un + ctilde};
@@ -72,18 +83,22 @@ static void ComputeSWEAugmentedRoeFluctuationsPointwise(const PetscReal gravity,
     const PetscReal e1 = unl - sqrt_gravity * sl;
     const PetscReal e2 = unr - sqrt_gravity * sr;
     if (e1 < 0.0 && e2 > 0.0) {
-      const PetscReal lambda_new = e1 * (e2 - lambda[0]) / (e2 - e1);
-      lambdaE[0]                 = lambda[0] - lambda_new;
-      lambda[0]                  = lambda_new;
+      PetscReal lambda_new = e1 * (e2 - lambda[0]) / (e2 - e1);
+      // lambda_new -> 0 as e1 -> 0 while the unfixed lambda_1 does not: blend the fix in
+      if (band > 0.0) lambda_new = lambda[0] + AugmentedRoeSmoothstep(-e1 / band) * (lambda_new - lambda[0]);
+      lambdaE[0] = lambda[0] - lambda_new;
+      lambda[0]  = lambda_new;
     }
   }
   {
     const PetscReal e1 = unl + sqrt_gravity * sl;
     const PetscReal e2 = unr + sqrt_gravity * sr;
     if (e1 < 0.0 && e2 > 0.0) {
-      const PetscReal lambda_new = e2 * (lambda[2] - e1) / (e2 - e1);
-      lambdaE[2]                 = lambda[2] - lambda_new;
-      lambda[2]                  = lambda_new;
+      PetscReal lambda_new = e2 * (lambda[2] - e1) / (e2 - e1);
+      // lambda_new -> 0 as e2 -> 0 while the unfixed lambda_3 does not: blend the fix in
+      if (band > 0.0) lambda_new = lambda[2] + AugmentedRoeSmoothstep(e2 / band) * (lambda_new - lambda[2]);
+      lambdaE[2] = lambda[2] - lambda_new;
+      lambda[2]  = lambda_new;
     }
   }
 
@@ -116,39 +131,69 @@ static void ComputeSWEAugmentedRoeFluctuationsPointwise(const PetscReal gravity,
   }
   PetscReal beta_b = 0.5 / ctilde * gravity * (hp - 0.5 * PetscAbsReal(dzp)) * dzp;
 
-  // wet-wet subcritical correction (see the CEED twin)
-  if (positivity > 0 && lambda[0] * lambda[2] < 0.0 && hl + alpha[0] > 0.0 && hl > 0.0 && hr > 0.0) {
-    const PetscReal cl = (positivity == 1) ? clamp_l : -lambda[0];
-    const PetscReal cr = (positivity == 1) ? clamp_r : lambda[2];
-    if (cl > 0.0 && cr > 0.0) {
-      beta_b = PetscMax(beta_b, alpha[0] * lambda[0] - hl * cl);
-      beta_b = PetscMin(beta_b, -alpha[2] * lambda[2] + hr * cr);
-    }
-  }
-  const PetscReal beta[3] = {beta_b, 0.0, -beta_b};
-
-  // intermediate depths, guarding against vanishing eigenvalues
+  // Regular and bed-source contributions (see the CEED twin). theta_k is the share of wave k
+  // (k = 1, 3) sent to the right cell, and w_star the weight of the clamp's h* > 0 gate; without a
+  // sonic band they are 0 or 1 and this is SERGHEI's scheme with the wet-wet subcritical correction.
   const PetscReal hstar  = hl + alpha[0];
   const PetscReal eig_lo = AUGMENTED_ROE_EIG_EPS * ctilde;
-  PetscBool       l1_neg = (PetscAbsReal(lambda[0]) > eig_lo) && (hstar - beta[0] / lambda[0] < -tol);
-  PetscBool       l2_neg = (PetscAbsReal(lambda[2]) > eig_lo) && (hstar + beta[2] / lambda[2] < -tol);
+  PetscReal       theta[3];
+  for (PetscInt k = 0; k < 3; k += 2) {
+    theta[k] = (band > 0.0) ? AugmentedRoeSmoothstep((lambda[k] + band) / (2.0 * band)) : ((lambda[k] > 0.0) ? 1.0 : 0.0);
+  }
+  PetscReal w_star = (hstar > 0.0) ? 1.0 : 0.0;
+  if (band > 0.0 && hstar <= 0.0) w_star = AugmentedRoeSmoothstep(1.0 + hstar / (sonic_band * htilde));
 
   for (PetscInt j = 0; j < 3; j++) dm[j] = dp[j] = 0.0;
+  for (PetscInt s0 = 0; s0 < 2; s0++) {  // s0 = 1: wave 1 goes right
+    const PetscReal w0 = s0 ? theta[0] : 1.0 - theta[0];
+    if (w0 == 0.0) continue;
+    for (PetscInt s2 = 0; s2 < 2; s2++) {  // s2 = 1: wave 3 goes right
+      const PetscReal wt = w0 * (s2 ? theta[2] : 1.0 - theta[2]);
+      if (wt == 0.0) continue;
 
-  if (l2_neg && hr < tol) {
-    // wet/dry front: all mass goes to the left, no momentum fluctuation
-    dm[0] = (lambda[0] * alpha[0] - beta[0]) + (lambda[2] * alpha[2] - beta[2]);
-  } else if (l1_neg && hl < tol) {
-    // wet/dry front: all mass goes to the right, no momentum fluctuation
-    dp[0] = (lambda[0] * alpha[0] - beta[0]) + (lambda[2] * alpha[2] - beta[2]);
-  } else {
-    // regular upwind contributions
-    for (PetscInt k = 0; k < 3; k++) {
-      const PetscReal w = lambda[k] * alpha[k] - beta[k];
-      if (lambda[k] > 0.0) {
-        for (PetscInt j = 0; j < 3; j++) dp[j] += w * eigv[k][j];
+      // wet-wet subcritical correction (wave 1 left-going, wave 3 right-going)
+      PetscReal beta_c = beta_b;
+      if (positivity > 0 && !s0 && s2 && w_star > 0.0 && hl > 0.0 && hr > 0.0) {
+        PetscReal cl, cr;
+        PetscBool apply;
+        if (band > 0.0) {
+          cl    = (positivity == 1) ? clamp_l : PetscMax(-lambda[0], 0.0);
+          cr    = (positivity == 1) ? clamp_r : PetscMax(lambda[2], 0.0);
+          apply = PETSC_TRUE;
+        } else {
+          cl    = (positivity == 1) ? clamp_l : -lambda[0];
+          cr    = (positivity == 1) ? clamp_r : lambda[2];
+          apply = (PetscBool)(lambda[0] * lambda[2] < 0.0 && cl > 0.0 && cr > 0.0);
+        }
+        if (apply) {
+          PetscReal bc = PetscMax(beta_b, alpha[0] * lambda[0] - hl * cl);
+          bc           = PetscMin(bc, -alpha[2] * lambda[2] + hr * cr);
+          beta_c       = (w_star == 1.0) ? bc : w_star * bc + (1.0 - w_star) * beta_b;
+        }
+      }
+      const PetscReal beta[3] = {beta_c, 0.0, -beta_c};
+
+      // intermediate depths, guarding against vanishing eigenvalues
+      const PetscBool l1_neg = (PetscBool)((PetscAbsReal(lambda[0]) > eig_lo) && (hstar - beta[0] / lambda[0] < -tol));
+      const PetscBool l2_neg = (PetscBool)((PetscAbsReal(lambda[2]) > eig_lo) && (hstar + beta[2] / lambda[2] < -tol));
+
+      if (l2_neg && hr < tol) {
+        // wet/dry front: all mass goes to the left, no momentum fluctuation
+        dm[0] += wt * ((lambda[0] * alpha[0] - beta[0]) + (lambda[2] * alpha[2] - beta[2]));
+      } else if (l1_neg && hl < tol) {
+        // wet/dry front: all mass goes to the right, no momentum fluctuation
+        dp[0] += wt * ((lambda[0] * alpha[0] - beta[0]) + (lambda[2] * alpha[2] - beta[2]));
       } else {
-        for (PetscInt j = 0; j < 3; j++) dm[j] += w * eigv[k][j];
+        // regular upwind contributions
+        for (PetscInt k = 0; k < 3; k++) {
+          const PetscReal w     = wt * (lambda[k] * alpha[k] - beta[k]);
+          const PetscBool right = (k == 0) ? (PetscBool)s0 : ((k == 2) ? (PetscBool)s2 : (PetscBool)(lambda[1] > 0.0));
+          if (right) {
+            for (PetscInt j = 0; j < 3; j++) dp[j] += w * eigv[k][j];
+          } else {
+            for (PetscInt j = 0; j < 3; j++) dm[j] += w * eigv[k][j];
+          }
+        }
       }
     }
   }
@@ -183,16 +228,17 @@ static void ComputeSWEAugmentedRoeFluctuationsPointwise(const PetscReal gravity,
 /// film thinner than tol could still trigger the entropy fix and receive
 /// momentum through it on a wet/dry edge. At least one of hl, hr must exceed
 /// tol. positivity, clamp_l and clamp_r select the bed-source limiting; pass
-/// positivity = 0 to disable it.
+/// positivity = 0 to disable it. sonic_band > 0 blends the wave-sign switches.
 static void ComputeSWEAugmentedRoeFluxPointwise(const PetscReal gravity, const PetscReal tol, const PetscReal hl_in, const PetscReal ul,
                                                 const PetscReal vl, const PetscReal zl, const PetscReal hr_in, const PetscReal ur, const PetscReal vr,
                                                 const PetscReal zr, const PetscReal sn, const PetscReal cn, const PetscInt positivity,
-                                                const PetscReal clamp_l, const PetscReal clamp_r, PetscReal flux_l[3], PetscReal flux_r[3],
-                                                PetscReal *amax) {
+                                                const PetscReal clamp_l, const PetscReal clamp_r, const PetscReal sonic_band, PetscReal flux_l[3],
+                                                PetscReal flux_r[3], PetscReal *amax) {
   const PetscReal hl = (hl_in > tol) ? hl_in : 0.0, hr = (hr_in > tol) ? hr_in : 0.0;
 
   PetscReal dm[3], dp[3];
-  ComputeSWEAugmentedRoeFluctuationsPointwise(gravity, tol, hl, ul, vl, zl, hr, ur, vr, zr, sn, cn, positivity, clamp_l, clamp_r, dm, dp, amax);
+  ComputeSWEAugmentedRoeFluctuationsPointwise(gravity, tol, hl, ul, vl, zl, hr, ur, vr, zr, sn, cn, positivity, clamp_l, clamp_r, sonic_band, dm, dp,
+                                              amax);
 
   const PetscReal unl = ul * cn + vl * sn;
   const PetscReal unr = ur * cn + vr * sn;
@@ -224,9 +270,11 @@ static void ComputeSWEAugmentedRoeFluxBlendedPointwise(const PetscReal gravity, 
                                                        const PetscReal vl, const PetscReal zl, const PetscReal hr, const PetscReal ur,
                                                        const PetscReal vr, const PetscReal zr, const PetscReal sn, const PetscReal cn,
                                                        const PetscInt positivity, const PetscReal clamp_l, const PetscReal clamp_r,
-                                                       const PetscReal h_wet, PetscReal flux_l[3], PetscReal flux_r[3], PetscReal *amax) {
+                                                       const PetscReal sonic_band, const PetscReal h_wet, PetscReal flux_l[3], PetscReal flux_r[3],
+                                                       PetscReal *amax) {
   if (!(h_wet > tol)) {
-    ComputeSWEAugmentedRoeFluxPointwise(gravity, tol, hl, ul, vl, zl, hr, ur, vr, zr, sn, cn, positivity, clamp_l, clamp_r, flux_l, flux_r, amax);
+    ComputeSWEAugmentedRoeFluxPointwise(gravity, tol, hl, ul, vl, zl, hr, ur, vr, zr, sn, cn, positivity, clamp_l, clamp_r, sonic_band, flux_l,
+                                        flux_r, amax);
     return;
   }
   const PetscReal wl = AugmentedRoeWetness(hl, tol, h_wet), wr = AugmentedRoeWetness(hr, tol, h_wet);
@@ -242,7 +290,8 @@ static void ComputeSWEAugmentedRoeFluxBlendedPointwise(const PetscReal gravity, 
       const PetscReal h2 = b ? 0.0 : hr, u2 = b ? 0.0 : ur, v2 = b ? 0.0 : vr;
       if (!(h1 > tol || h2 > tol)) continue;
       PetscReal fl[3], fr[3], am;
-      ComputeSWEAugmentedRoeFluxPointwise(gravity, tol, h1, u1, v1, zl, h2, u2, v2, zr, sn, cn, positivity, clamp_l, clamp_r, fl, fr, &am);
+      ComputeSWEAugmentedRoeFluxPointwise(gravity, tol, h1, u1, v1, zl, h2, u2, v2, zr, sn, cn, positivity, clamp_l, clamp_r, sonic_band, fl, fr,
+                                          &am);
       for (PetscInt j = 0; j < 3; j++) {
         flux_l[j] += weight * fl[j];
         flux_r[j] += weight * fr[j];
@@ -260,6 +309,7 @@ static void ComputeSWEAugmentedRoeFluxBlendedPointwise(const PetscReal gravity, 
 /// @param [in]  tiny_h   depth below which a cell is considered dry
 /// @param [in]  positivity bed-source limiting: 0 none, 1 SERGHEI's dt clamp, 2 dt-free clamp
 /// @param [in]  clamp_l, clamp_r per-edge coefficients A/(2 L dt) of SERGHEI's clamp (positivity 1)
+/// @param [in]  sonic_band width of the sonic band relative to c~ (0: hard wave-sign switches)
 /// @param [in]  h_wet    upper end of the dry band of the blended flux (<= tiny_h: no blending)
 /// @param [out] fluxes_l fluxes seen by the left cells (length 3*N)
 /// @param [out] fluxes_r fluxes seen by the right cells (length 3*N)
@@ -267,8 +317,8 @@ static void ComputeSWEAugmentedRoeFluxBlendedPointwise(const PetscReal gravity, 
 /// @return 0 on success, or a non-zero error code on failure
 static PetscErrorCode ComputeSWEAugmentedRoeFlux(RiemannStateData *datal, RiemannStateData *datar, const PetscReal *zl, const PetscReal *zr,
                                                  const PetscReal *sn, const PetscReal *cn, const PetscReal tiny_h, const PetscInt positivity,
-                                                 const PetscReal *clamp_l, const PetscReal *clamp_r, const PetscReal h_wet, PetscReal *fluxes_l,
-                                                 PetscReal *fluxes_r, PetscReal *amax) {
+                                                 const PetscReal *clamp_l, const PetscReal *clamp_r, const PetscReal sonic_band,
+                                                 const PetscReal h_wet, PetscReal *fluxes_l, PetscReal *fluxes_r, PetscReal *amax) {
   PetscFunctionBeginUser;
 
   PetscAssert(datal->num_states == datar->num_states, PETSC_COMM_WORLD, PETSC_ERR_ARG_SIZ, "Size of data left and right of edges is not the same!");
@@ -276,8 +326,8 @@ static PetscErrorCode ComputeSWEAugmentedRoeFlux(RiemannStateData *datal, Rieman
   for (PetscInt i = 0; i < datal->num_states; ++i) {
     if (datal->h[i] > tiny_h || datar->h[i] > tiny_h) {
       ComputeSWEAugmentedRoeFluxBlendedPointwise(GRAVITY, tiny_h, datal->h[i], datal->u[i], datal->v[i], zl[i], datar->h[i], datar->u[i], datar->v[i],
-                                                 zr[i], sn[i], cn[i], positivity, clamp_l ? clamp_l[i] : 0.0, clamp_r ? clamp_r[i] : 0.0, h_wet,
-                                                 &fluxes_l[3 * i], &fluxes_r[3 * i], &amax[i]);
+                                                 zr[i], sn[i], cn[i], positivity, clamp_l ? clamp_l[i] : 0.0, clamp_r ? clamp_r[i] : 0.0, sonic_band,
+                                                 h_wet, &fluxes_l[3 * i], &fluxes_r[3 * i], &amax[i]);
     } else {
       for (PetscInt j = 0; j < 3; j++) fluxes_l[3 * i + j] = fluxes_r[3 * i + j] = 0.0;
       amax[i] = 0.0;

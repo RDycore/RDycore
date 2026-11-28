@@ -69,8 +69,8 @@ CEED_QFUNCTION_HELPER void SWEEdgeFluxJacobian_Roe(const CeedScalar gravity, con
 ///   F    = F_Roe(h*_L, u_L, v_L; h*_R, u_R, v_R)   (cell velocities, blended over the dry band h_wet)
 ///   G_K  = F + (g/2)(h_K^2 - h*_K^2) (0, cn, sn)
 CEED_QFUNCTION_HELPER void SWEEdgeFluxJacobian_HydroRecon(const CeedScalar gravity, const CeedScalar tiny_h, const CeedScalar h_anuga, SWEState qL,
-                                                          SWEState qR, CeedScalar zL, CeedScalar zR, CeedScalar sn, CeedScalar cn,
-                                                          CeedScalar h_wet, CeedScalar GL[3], CeedScalar GR[3], CeedScalar J[4][3][3]) {
+                                                          SWEState qR, CeedScalar zL, CeedScalar zR, CeedScalar sn, CeedScalar cn, CeedScalar h_wet,
+                                                          CeedScalar GL[3], CeedScalar GR[3], CeedScalar J[4][3][3]) {
   SWEEdgeJacobianZero(GL, GR, J);
   if (!(qL.h > tiny_h || qR.h > tiny_h)) return;
 
@@ -134,18 +134,28 @@ CEED_QFUNCTION_HELPER void SWEEdgeFluxJacobian_HydroRecon(const CeedScalar gravi
 // sets such values to exactly zero, so their derivative is zero too)
 CEED_QFUNCTION_HELPER SWEDual SWEDualRoundoff(SWEDual a) { return (fabs(a.v) < AUGMENTED_ROE_ROUNDOFF_CEED) ? SWEDualConst(0.0) : a; }
 
+// dual-number twin of SWEAugmentedRoeSmoothstep: 3 s^2 - 2 s^3 of s clipped to [0, 1]
+CEED_QFUNCTION_HELPER SWEDual SWEDualSmoothstep(SWEDual s) {
+  if (s.v <= 0.0) return SWEDualConst(0.0);
+  if (s.v >= 1.0) return SWEDualConst(1.0);
+  SWEDual r = SWEDualScale(6.0 * s.v * (1.0 - s.v), s);
+  r.v       = s.v * s.v * (3.0 - 2.0 * s.v);
+  return r;
+}
+
 /// Augmented Roe edge (well_balancing: augmented_roe), matching SWERiemannFlux_AugmentedRoe and
 /// SWEAugmentedRoeFluctuations (swe_augmented_roe_flux_ceed.h) line by line:
 ///   G_L = F_n(U_L) + D^-,  G_R = F_n(U_R) - D^+  (mass components identical)
 ///   D^- = sum_{lambda_k <= 0} (lambda_k alpha_k - beta_k) r_k + entropy-fix terms, D^+ likewise.
 /// positivity = 2 applies the dt-free bed-source clamp lambda_1 h* <= beta <= lambda_3 h*
 /// (differentiated on its active branch); SERGHEI's dt clamp (positivity = 1) is explicit-only and is
-/// not differentiated here.
+/// not differentiated here. sonic_band > 0 blends the wave-sign switches as in
+/// SWEAugmentedRoeFluctuations; the blending weights are duals.
 /// Dual-number augmented Roe edge fluxes G_L, G_R (derivatives with respect to U_L, U_R). A side
 /// with dry_l (dry_r) set is evaluated as an exactly dry state, with zero derivatives.
 CEED_QFUNCTION_HELPER void SWEDualAugmentedRoeEdge(const CeedScalar gravity, const CeedScalar tiny_h, const CeedScalar h_anuga, SWEState qL,
                                                    SWEState qR, CeedInt dry_l, CeedInt dry_r, CeedScalar zl, CeedScalar zr, CeedScalar sn,
-                                                   CeedScalar cn, CeedInt positivity, SWEDual G_L[3], SWEDual G_R[3]) {
+                                                   CeedScalar cn, CeedInt positivity, CeedScalar sonic_band, SWEDual G_L[3], SWEDual G_R[3]) {
   for (CeedInt j = 0; j < 3; j++) G_L[j] = G_R[j] = SWEDualConst(0.0);
   const int wet_l = !dry_l && qL.h > tiny_h, wet_r = !dry_r && qR.h > tiny_h;
   if (!wet_l && !wet_r) return;
@@ -167,6 +177,7 @@ CEED_QFUNCTION_HELPER void SWEDualAugmentedRoeEdge(const CeedScalar gravity, con
   const SWEDual vtilde = SWEDualDiv(SWEDualAdd(SWEDualMul(sl, vl), SWEDualMul(sr, vr)), ssum);
   const SWEDual ctilde = SWEDualSqrt(SWEDualScale(gravity, htilde));
   const SWEDual un     = SWEDualAdd(SWEDualScale(nx, utilde), SWEDualScale(ny, vtilde));
+  const SWEDual band   = SWEDualScale(sonic_band, ctilde);
 
   // eigenvalues and Harten-Hyman entropy fix
   SWEDual       lambda[3]  = {SWEDualSub(un, ctilde), un, SWEDualAdd(un, ctilde)};
@@ -177,18 +188,26 @@ CEED_QFUNCTION_HELPER void SWEDualAugmentedRoeEdge(const CeedScalar gravity, con
     const SWEDual e1 = SWEDualSub(unl, SWEDualScale(sqrt_gravity, sl));
     const SWEDual e2 = SWEDualSub(unr, SWEDualScale(sqrt_gravity, sr));
     if (e1.v < 0.0 && e2.v > 0.0) {
-      const SWEDual lambda_new = SWEDualDiv(SWEDualMul(e1, SWEDualSub(e2, lambda[0])), SWEDualSub(e2, e1));
-      lambdaE[0]               = SWEDualSub(lambda[0], lambda_new);
-      lambda[0]                = lambda_new;
+      SWEDual lambda_new = SWEDualDiv(SWEDualMul(e1, SWEDualSub(e2, lambda[0])), SWEDualSub(e2, e1));
+      if (band.v > 0.0) {
+        const SWEDual phi = SWEDualSmoothstep(SWEDualDiv(SWEDualScale(-1.0, e1), band));
+        lambda_new        = SWEDualAdd(lambda[0], SWEDualMul(phi, SWEDualSub(lambda_new, lambda[0])));
+      }
+      lambdaE[0] = SWEDualSub(lambda[0], lambda_new);
+      lambda[0]  = lambda_new;
     }
   }
   {
     const SWEDual e1 = SWEDualAdd(unl, SWEDualScale(sqrt_gravity, sl));
     const SWEDual e2 = SWEDualAdd(unr, SWEDualScale(sqrt_gravity, sr));
     if (e1.v < 0.0 && e2.v > 0.0) {
-      const SWEDual lambda_new = SWEDualDiv(SWEDualMul(e2, SWEDualSub(lambda[2], e1)), SWEDualSub(e2, e1));
-      lambdaE[2]               = SWEDualSub(lambda[2], lambda_new);
-      lambda[2]                = lambda_new;
+      SWEDual lambda_new = SWEDualDiv(SWEDualMul(e2, SWEDualSub(lambda[2], e1)), SWEDualSub(e2, e1));
+      if (band.v > 0.0) {
+        const SWEDual phi = SWEDualSmoothstep(SWEDualDiv(e2, band));
+        lambda_new        = SWEDualAdd(lambda[2], SWEDualMul(phi, SWEDualSub(lambda_new, lambda[2])));
+      }
+      lambdaE[2] = SWEDualSub(lambda[2], lambda_new);
+      lambda[2]  = lambda_new;
     }
   }
 
@@ -223,36 +242,78 @@ CEED_QFUNCTION_HELPER void SWEDualAugmentedRoeEdge(const CeedScalar gravity, con
   // beta_b = 0.5 / c~ * g * (hp - 0.5 |dzp|) * dzp
   SWEDual beta_b = SWEDualScale(0.5 * gravity, SWEDualDiv(SWEDualMul(SWEDualSub(hp, SWEDualScale(0.5, SWEDualAbs(dzp))), dzp), ctilde));
 
-  // dt-free wet-wet subcritical clamp: lambda_1 h* <= beta <= lambda_3 h*, with h* = h_L + alpha_1
-  const CeedScalar hstar = hl.v + alpha[0].v;
-  if (positivity == 2 && lambda[0].v * lambda[2].v < 0.0 && hstar > 0.0 && hl.v > 0.0 && hr.v > 0.0) {
-    const SWEDual hstar_d = SWEDualAdd(hl, alpha[0]);
-    const SWEDual lo      = SWEDualMul(lambda[0], hstar_d);
-    const SWEDual hi      = SWEDualMul(lambda[2], hstar_d);
-    if (beta_b.v < lo.v) beta_b = lo;
-    if (beta_b.v > hi.v) beta_b = hi;
+  // sign weights theta_k (share of wave k = 1, 3 sent right) and the weight of the clamp's h* > 0 gate
+  const SWEDual    hstar_d = SWEDualAdd(hl, alpha[0]);
+  const CeedScalar hstar   = hstar_d.v;
+  SWEDual          theta[3];
+  for (CeedInt k = 0; k < 3; k += 2) {
+    if (band.v > 0.0) {
+      theta[k] = SWEDualSmoothstep(SWEDualDiv(SWEDualAdd(lambda[k], band), SWEDualScale(2.0, band)));
+    } else {
+      theta[k] = SWEDualConst((lambda[k].v > 0.0) ? 1.0 : 0.0);
+    }
   }
-  const SWEDual beta[3] = {beta_b, SWEDualConst(0.0), SWEDualScale(-1.0, beta_b)};
+  SWEDual w_star = SWEDualConst((hstar > 0.0) ? 1.0 : 0.0);
+  if (band.v > 0.0 && hstar <= 0.0) {
+    w_star = SWEDualSmoothstep(SWEDualAdd(SWEDualConst(1.0), SWEDualDiv(hstar_d, SWEDualScale(sonic_band, htilde))));
+  }
 
-  // intermediate depths, guarding against vanishing eigenvalues (branch selection on values)
   const CeedScalar eig_lo = AUGMENTED_ROE_EIG_EPS_CEED * ctilde.v;
-  int              l1_neg = (fabs(lambda[0].v) > eig_lo) && (hstar - beta[0].v / lambda[0].v < -tol);
-  int              l2_neg = (fabs(lambda[2].v) > eig_lo) && (hstar + beta[2].v / lambda[2].v < -tol);
-
-  SWEDual dm[3], dp[3];
+  SWEDual          dm[3], dp[3];
   for (CeedInt j = 0; j < 3; j++) dm[j] = dp[j] = SWEDualConst(0.0);
+  for (CeedInt s0 = 0; s0 < 2; s0++) {
+    const SWEDual w0 = s0 ? theta[0] : SWEDualSub(SWEDualConst(1.0), theta[0]);
+    if (w0.v == 0.0) continue;
+    for (CeedInt s2 = 0; s2 < 2; s2++) {
+      const SWEDual wt = SWEDualMul(w0, s2 ? theta[2] : SWEDualSub(SWEDualConst(1.0), theta[2]));
+      if (wt.v == 0.0) continue;
 
-  if (l2_neg && hr.v < tol) {
-    dm[0] = SWEDualAdd(SWEDualSub(SWEDualMul(lambda[0], alpha[0]), beta[0]), SWEDualSub(SWEDualMul(lambda[2], alpha[2]), beta[2]));
-  } else if (l1_neg && hl.v < tol) {
-    dp[0] = SWEDualAdd(SWEDualSub(SWEDualMul(lambda[0], alpha[0]), beta[0]), SWEDualSub(SWEDualMul(lambda[2], alpha[2]), beta[2]));
-  } else {
-    for (CeedInt k = 0; k < 3; k++) {
-      const SWEDual w = SWEDualSub(SWEDualMul(lambda[k], alpha[k]), beta[k]);
-      if (lambda[k].v > 0.0) {
-        for (CeedInt j = 0; j < 3; j++) dp[j] = SWEDualAdd(dp[j], SWEDualMul(w, eigv[k][j]));
+      // dt-free wet-wet subcritical clamp: lambda_1 h* <= beta <= lambda_3 h*, with h* = h_L + alpha_1
+      // (with a sonic band, the speeds are max(-lambda_1, 0) and max(lambda_3, 0))
+      SWEDual beta_c = beta_b;
+      if (positivity == 2 && !s0 && s2 && w_star.v > 0.0 && hl.v > 0.0 && hr.v > 0.0) {
+        // lo = alpha_1 lambda_1 - h_L cl, hi = -alpha_3 lambda_3 + h_R cr with cl = -lambda_1, cr = lambda_3
+        // (= lambda_1 h*, lambda_3 h*); with a sonic band cl = max(-lambda_1, 0), cr = max(lambda_3, 0)
+        int     apply;
+        SWEDual cl = SWEDualScale(-1.0, lambda[0]), cr = lambda[2];
+        if (band.v > 0.0) {
+          cl    = SWEDualMax0(cl);
+          cr    = SWEDualMax0(cr);
+          apply = 1;
+        } else {
+          apply = (lambda[0].v * lambda[2].v < 0.0 && cl.v > 0.0 && cr.v > 0.0);
+        }
+        if (apply) {
+          const SWEDual lo = SWEDualSub(SWEDualMul(alpha[0], lambda[0]), SWEDualMul(hl, cl));
+          const SWEDual hi = SWEDualAdd(SWEDualScale(-1.0, SWEDualMul(alpha[2], lambda[2])), SWEDualMul(hr, cr));
+          SWEDual       bc = beta_b;
+          if (bc.v < lo.v) bc = lo;
+          if (bc.v > hi.v) bc = hi;
+          beta_c = (w_star.v == 1.0) ? bc : SWEDualAdd(SWEDualMul(w_star, bc), SWEDualMul(SWEDualSub(SWEDualConst(1.0), w_star), beta_b));
+        }
+      }
+      const SWEDual beta[3] = {beta_c, SWEDualConst(0.0), SWEDualScale(-1.0, beta_c)};
+
+      // intermediate depths, guarding against vanishing eigenvalues (branch selection on values)
+      const int l1_neg = (fabs(lambda[0].v) > eig_lo) && (hstar - beta[0].v / lambda[0].v < -tol);
+      const int l2_neg = (fabs(lambda[2].v) > eig_lo) && (hstar + beta[2].v / lambda[2].v < -tol);
+
+      if (l2_neg && hr.v < tol) {
+        const SWEDual w = SWEDualAdd(SWEDualSub(SWEDualMul(lambda[0], alpha[0]), beta[0]), SWEDualSub(SWEDualMul(lambda[2], alpha[2]), beta[2]));
+        dm[0]           = SWEDualAdd(dm[0], SWEDualMul(wt, w));
+      } else if (l1_neg && hl.v < tol) {
+        const SWEDual w = SWEDualAdd(SWEDualSub(SWEDualMul(lambda[0], alpha[0]), beta[0]), SWEDualSub(SWEDualMul(lambda[2], alpha[2]), beta[2]));
+        dp[0]           = SWEDualAdd(dp[0], SWEDualMul(wt, w));
       } else {
-        for (CeedInt j = 0; j < 3; j++) dm[j] = SWEDualAdd(dm[j], SWEDualMul(w, eigv[k][j]));
+        for (CeedInt k = 0; k < 3; k++) {
+          const SWEDual w     = SWEDualMul(wt, SWEDualSub(SWEDualMul(lambda[k], alpha[k]), beta[k]));
+          const int     right = (k == 0) ? s0 : ((k == 2) ? s2 : (lambda[1].v > 0.0));
+          if (right) {
+            for (CeedInt j = 0; j < 3; j++) dp[j] = SWEDualAdd(dp[j], SWEDualMul(w, eigv[k][j]));
+          } else {
+            for (CeedInt j = 0; j < 3; j++) dm[j] = SWEDualAdd(dm[j], SWEDualMul(w, eigv[k][j]));
+          }
+        }
       }
     }
   }
@@ -289,14 +350,14 @@ CEED_QFUNCTION_HELPER void SWEDualAugmentedRoeEdge(const CeedScalar gravity, con
 /// h_wet <= tiny_h this is the plain augmented Roe edge.
 CEED_QFUNCTION_HELPER void SWEEdgeFluxJacobian_AugmentedRoe(const CeedScalar gravity, const CeedScalar tiny_h, const CeedScalar h_anuga, SWEState qL,
                                                             SWEState qR, CeedScalar zl, CeedScalar zr, CeedScalar sn, CeedScalar cn,
-                                                            CeedInt positivity, CeedScalar h_wet, CeedScalar GL[3], CeedScalar GR[3],
-                                                            CeedScalar J[4][3][3]) {
+                                                            CeedInt positivity, CeedScalar sonic_band, CeedScalar h_wet, CeedScalar GL[3],
+                                                            CeedScalar GR[3], CeedScalar J[4][3][3]) {
   SWEEdgeJacobianZero(GL, GR, J);
   if (!(qL.h > tiny_h || qR.h > tiny_h)) return;
 
   SWEDual G_L[3], G_R[3];
   if (!(h_wet > tiny_h)) {
-    SWEDualAugmentedRoeEdge(gravity, tiny_h, h_anuga, qL, qR, 0, 0, zl, zr, sn, cn, positivity, G_L, G_R);
+    SWEDualAugmentedRoeEdge(gravity, tiny_h, h_anuga, qL, qR, 0, 0, zl, zr, sn, cn, positivity, sonic_band, G_L, G_R);
   } else {
     CeedScalar dwl, dwr;
     SWEDual    wl = SWEDualConst(SWEAugmentedRoeWetness(qL.h, tiny_h, h_wet, &dwl));
@@ -312,7 +373,7 @@ CEED_QFUNCTION_HELPER void SWEEdgeFluxJacobian_AugmentedRoe(const CeedScalar gra
         const SWEDual weight = SWEDualMul(weight_l, b ? SWEDualSub(SWEDualConst(1.0), wr) : wr);
         if (weight.v == 0.0 && dwl == 0.0 && dwr == 0.0) continue;
         SWEDual gl[3], gr[3];
-        SWEDualAugmentedRoeEdge(gravity, tiny_h, h_anuga, qL, qR, a, b, zl, zr, sn, cn, positivity, gl, gr);
+        SWEDualAugmentedRoeEdge(gravity, tiny_h, h_anuga, qL, qR, a, b, zl, zr, sn, cn, positivity, sonic_band, gl, gr);
         for (CeedInt j = 0; j < 3; j++) {
           G_L[j] = SWEDualAdd(G_L[j], SWEDualMul(weight, gl[j]));
           G_R[j] = SWEDualAdd(G_R[j], SWEDualMul(weight, gr[j]));

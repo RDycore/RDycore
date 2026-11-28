@@ -30,12 +30,28 @@
 //         intermediate depths non-negative (used by the implicit solver)
 //       0: no limiting
 //   * divisions by lambda_1 and lambda_3 in the intermediate depths are guarded
+//   * with a sonic band (sonic_band > 0, implicit methods), the switches that depend on the sign
+//     of a wave speed are blended continuously. The bed-source wave beta r_k is finite at
+//     lambda_k = 0, so sending it to one cell or the other by the sign of lambda_k makes the
+//     residual jump on steep edges where a wave is sonic, and Newton's method stalls there. With
+//     the band, the fluctuations are a weighted sum over the four (left, right) choices for waves
+//     1 and 3 with weights theta_k = smoothstep((lambda_k + b c~) / (2 b c~)), b = sonic_band. In
+//     the same spirit the Harten-Hyman fix is blended in near the end of its gate where its
+//     corrected speed vanishes, and the h* > 0 gate of the wet-wet clamp over -b h~ < h* <= 0. Outside
+//     these bands the scheme is unchanged; with sonic_band = 0 it is SERGHEI's scheme.
 
 // fluctuations with a magnitude below this value are zeroed
 #define AUGMENTED_ROE_ROUNDOFF_CEED 1e-14
 // relative (to c~) eigenvalue magnitude below which an intermediate state is
 // treated as admissible
 #define AUGMENTED_ROE_EIG_EPS_CEED 1e-12
+
+/// C^1 smoothstep 3 s^2 - 2 s^3 of s clipped to [0, 1]
+CEED_QFUNCTION_HELPER CeedScalar SWEAugmentedRoeSmoothstep(const CeedScalar s) {
+  if (s <= 0.0) return 0.0;
+  if (s >= 1.0) return 1.0;
+  return s * s * (3.0 - 2.0 * s);
+}
 
 /// Computes the augmented Roe fluctuations D- (into the left cell) and D+
 /// (into the right cell) across an edge with unit normal (cn, sn) pointing
@@ -50,14 +66,15 @@
 /// @param [in]  positivity bed-source limiting: 0 none, 1 SERGHEI's dt clamp, 2 dt-free clamp
 /// @param [in]  clamp_l, clamp_r coefficients A/(2 L dt) of SERGHEI's clamp for the left and
 ///                      right cells (SERGHEI's dx/(2 dt)); used only when positivity == 1
+/// @param [in]  sonic_band width of the sonic band relative to c~ (0: hard switches)
 /// @param [out] dm      fluctuation D- sent to the left cell
 /// @param [out] dp      fluctuation D+ sent to the right cell
 /// @param [out] amax    maximum wave speed |u~n| + c~
 CEED_QFUNCTION_HELPER void SWEAugmentedRoeFluctuations(const CeedScalar gravity, const CeedScalar tol, const CeedScalar hl, const CeedScalar ul,
                                                        const CeedScalar vl, const CeedScalar zl, const CeedScalar hr, const CeedScalar ur,
                                                        const CeedScalar vr, const CeedScalar zr, const CeedScalar sn, const CeedScalar cn,
-                                                       const CeedInt positivity, const CeedScalar clamp_l, const CeedScalar clamp_r, CeedScalar dm[3],
-                                                       CeedScalar dp[3], CeedScalar *amax) {
+                                                       const CeedInt positivity, const CeedScalar clamp_l, const CeedScalar clamp_r,
+                                                       const CeedScalar sonic_band, CeedScalar dm[3], CeedScalar dp[3], CeedScalar *amax) {
   const CeedScalar nx = cn, ny = sn;
   const CeedScalar sqrt_gravity = sqrt(gravity);
 
@@ -69,6 +86,7 @@ CEED_QFUNCTION_HELPER void SWEAugmentedRoeFluctuations(const CeedScalar gravity,
   const CeedScalar vtilde = (sl * vl + sr * vr) / (sl + sr);
   const CeedScalar ctilde = sqrt(gravity * htilde);
   const CeedScalar un     = utilde * nx + vtilde * ny;
+  const CeedScalar band   = sonic_band * ctilde;
 
   // eigenvalues
   CeedScalar lambda[3]  = {un - ctilde, un, un + ctilde};
@@ -82,18 +100,22 @@ CEED_QFUNCTION_HELPER void SWEAugmentedRoeFluctuations(const CeedScalar gravity,
     const CeedScalar e1 = unl - sqrt_gravity * sl;
     const CeedScalar e2 = unr - sqrt_gravity * sr;
     if (e1 < 0.0 && e2 > 0.0) {
-      const CeedScalar lambda_new = e1 * (e2 - lambda[0]) / (e2 - e1);
-      lambdaE[0]                  = lambda[0] - lambda_new;
-      lambda[0]                   = lambda_new;
+      CeedScalar lambda_new = e1 * (e2 - lambda[0]) / (e2 - e1);
+      // lambda_new -> 0 as e1 -> 0 while the unfixed lambda_1 does not: blend the fix in
+      if (band > 0.0) lambda_new = lambda[0] + SWEAugmentedRoeSmoothstep(-e1 / band) * (lambda_new - lambda[0]);
+      lambdaE[0] = lambda[0] - lambda_new;
+      lambda[0]  = lambda_new;
     }
   }
   {
     const CeedScalar e1 = unl + sqrt_gravity * sl;
     const CeedScalar e2 = unr + sqrt_gravity * sr;
     if (e1 < 0.0 && e2 > 0.0) {
-      const CeedScalar lambda_new = e2 * (lambda[2] - e1) / (e2 - e1);
-      lambdaE[2]                  = lambda[2] - lambda_new;
-      lambda[2]                   = lambda_new;
+      CeedScalar lambda_new = e2 * (lambda[2] - e1) / (e2 - e1);
+      // lambda_new -> 0 as e2 -> 0 while the unfixed lambda_3 does not: blend the fix in
+      if (band > 0.0) lambda_new = lambda[2] + SWEAugmentedRoeSmoothstep(e2 / band) * (lambda_new - lambda[2]);
+      lambdaE[2] = lambda[2] - lambda_new;
+      lambda[2]  = lambda_new;
     }
   }
 
@@ -136,38 +158,68 @@ CEED_QFUNCTION_HELPER void SWEAugmentedRoeFluctuations(const CeedScalar gravity,
   // |lambda_1| and lambda_3, which reduces to lambda_1 hstar <= beta <= lambda_3 hstar,
   // i.e. both intermediate depths hstar - beta/lambda_1 and hstar - beta/lambda_3
   // are non-negative.
-  const CeedScalar hstar = hl + alpha[0];
-  if (positivity > 0 && lambda[0] * lambda[2] < 0.0 && hstar > 0.0 && hl > 0.0 && hr > 0.0) {
-    const CeedScalar cl = (positivity == 1) ? clamp_l : -lambda[0];
-    const CeedScalar cr = (positivity == 1) ? clamp_r : lambda[2];
-    if (cl > 0.0 && cr > 0.0) {
-      beta_b = fmax(beta_b, alpha[0] * lambda[0] - hl * cl);
-      beta_b = fmin(beta_b, -alpha[2] * lambda[2] + hr * cr);
-    }
-  }
-  const CeedScalar beta[3] = {beta_b, 0.0, -beta_b};
-
-  // intermediate depths, guarding against vanishing eigenvalues
+  // theta_k is the share of wave k (k = 1, 3) sent to the right cell and w_star the weight of the
+  // clamp's h* > 0 gate; without a sonic band they are 0 or 1.
+  const CeedScalar hstar  = hl + alpha[0];
   const CeedScalar eig_lo = AUGMENTED_ROE_EIG_EPS_CEED * ctilde;
-  int              l1_neg = (fabs(lambda[0]) > eig_lo) && (hstar - beta[0] / lambda[0] < -tol);
-  int              l2_neg = (fabs(lambda[2]) > eig_lo) && (hstar + beta[2] / lambda[2] < -tol);
+  CeedScalar       theta[3];
+  for (CeedInt k = 0; k < 3; k += 2) {
+    theta[k] = (band > 0.0) ? SWEAugmentedRoeSmoothstep((lambda[k] + band) / (2.0 * band)) : ((lambda[k] > 0.0) ? 1.0 : 0.0);
+  }
+  CeedScalar w_star = (hstar > 0.0) ? 1.0 : 0.0;
+  if (band > 0.0 && hstar <= 0.0) w_star = SWEAugmentedRoeSmoothstep(1.0 + hstar / (sonic_band * htilde));
 
   for (CeedInt j = 0; j < 3; j++) dm[j] = dp[j] = 0.0;
+  for (CeedInt s0 = 0; s0 < 2; s0++) {  // s0 = 1: wave 1 goes right
+    const CeedScalar w0 = s0 ? theta[0] : 1.0 - theta[0];
+    if (w0 == 0.0) continue;
+    for (CeedInt s2 = 0; s2 < 2; s2++) {  // s2 = 1: wave 3 goes right
+      const CeedScalar wt = w0 * (s2 ? theta[2] : 1.0 - theta[2]);
+      if (wt == 0.0) continue;
 
-  if (l2_neg && hr < tol) {
-    // wet/dry front: all mass goes to the left, no momentum fluctuation
-    dm[0] = (lambda[0] * alpha[0] - beta[0]) + (lambda[2] * alpha[2] - beta[2]);
-  } else if (l1_neg && hl < tol) {
-    // wet/dry front: all mass goes to the right, no momentum fluctuation
-    dp[0] = (lambda[0] * alpha[0] - beta[0]) + (lambda[2] * alpha[2] - beta[2]);
-  } else {
-    // regular upwind contributions
-    for (CeedInt k = 0; k < 3; k++) {
-      const CeedScalar w = lambda[k] * alpha[k] - beta[k];
-      if (lambda[k] > 0.0) {
-        for (CeedInt j = 0; j < 3; j++) dp[j] += w * eigv[k][j];
+      // wet-wet subcritical correction (wave 1 left-going, wave 3 right-going)
+      CeedScalar beta_c = beta_b;
+      if (positivity > 0 && !s0 && s2 && w_star > 0.0 && hl > 0.0 && hr > 0.0) {
+        CeedScalar cl, cr;
+        int        apply;
+        if (band > 0.0) {
+          cl    = (positivity == 1) ? clamp_l : fmax(-lambda[0], 0.0);
+          cr    = (positivity == 1) ? clamp_r : fmax(lambda[2], 0.0);
+          apply = 1;
+        } else {
+          cl    = (positivity == 1) ? clamp_l : -lambda[0];
+          cr    = (positivity == 1) ? clamp_r : lambda[2];
+          apply = (lambda[0] * lambda[2] < 0.0 && cl > 0.0 && cr > 0.0);
+        }
+        if (apply) {
+          CeedScalar bc = fmax(beta_b, alpha[0] * lambda[0] - hl * cl);
+          bc            = fmin(bc, -alpha[2] * lambda[2] + hr * cr);
+          beta_c        = (w_star == 1.0) ? bc : w_star * bc + (1.0 - w_star) * beta_b;
+        }
+      }
+      const CeedScalar beta[3] = {beta_c, 0.0, -beta_c};
+
+      // intermediate depths, guarding against vanishing eigenvalues
+      const int l1_neg = (fabs(lambda[0]) > eig_lo) && (hstar - beta[0] / lambda[0] < -tol);
+      const int l2_neg = (fabs(lambda[2]) > eig_lo) && (hstar + beta[2] / lambda[2] < -tol);
+
+      if (l2_neg && hr < tol) {
+        // wet/dry front: all mass goes to the left, no momentum fluctuation
+        dm[0] += wt * ((lambda[0] * alpha[0] - beta[0]) + (lambda[2] * alpha[2] - beta[2]));
+      } else if (l1_neg && hl < tol) {
+        // wet/dry front: all mass goes to the right, no momentum fluctuation
+        dp[0] += wt * ((lambda[0] * alpha[0] - beta[0]) + (lambda[2] * alpha[2] - beta[2]));
       } else {
-        for (CeedInt j = 0; j < 3; j++) dm[j] += w * eigv[k][j];
+        // regular upwind contributions
+        for (CeedInt k = 0; k < 3; k++) {
+          const CeedScalar w     = wt * (lambda[k] * alpha[k] - beta[k]);
+          const int        right = (k == 0) ? s0 : ((k == 2) ? s2 : (lambda[1] > 0.0));
+          if (right) {
+            for (CeedInt j = 0; j < 3; j++) dp[j] += w * eigv[k][j];
+          } else {
+            for (CeedInt j = 0; j < 3; j++) dm[j] += w * eigv[k][j];
+          }
+        }
       }
     }
   }
@@ -204,11 +256,12 @@ CEED_QFUNCTION_HELPER void SWEAugmentedRoeFluctuations(const CeedScalar gravity,
 /// SWERiemannFlux_Roe, and the momenta h*u, h*v formed from them are used
 /// consistently in F_n and in the jumps. At least one of qL.h, qR.h must exceed
 /// tiny_h. positivity, clamp_l and clamp_r select the bed-source limiting (see
-/// SWEAugmentedRoeFluctuations); pass positivity = 0 to disable it.
+/// SWEAugmentedRoeFluctuations); pass positivity = 0 to disable it. sonic_band > 0 blends the
+/// wave-sign switches (see the header comment).
 CEED_QFUNCTION_HELPER void SWERiemannFlux_AugmentedRoe(const CeedScalar gravity, const CeedScalar tiny_h, const CeedScalar h_anuga, SWEState qL,
                                                        SWEState qR, CeedScalar zL, CeedScalar zR, CeedScalar sn, CeedScalar cn, CeedInt positivity,
-                                                       CeedScalar clamp_l, CeedScalar clamp_r, CeedScalar flux_L[3], CeedScalar flux_R[3],
-                                                       CeedScalar *amax) {
+                                                       CeedScalar clamp_l, CeedScalar clamp_r, CeedScalar sonic_band, CeedScalar flux_L[3],
+                                                       CeedScalar flux_R[3], CeedScalar *amax) {
   const CeedScalar hl = (qL.h > tiny_h) ? qL.h : 0.0, hr = (qR.h > tiny_h) ? qR.h : 0.0;
 
   const CeedScalar denom_l = hl * hl + h_anuga * h_anuga;
@@ -220,7 +273,7 @@ CEED_QFUNCTION_HELPER void SWERiemannFlux_AugmentedRoe(const CeedScalar gravity,
   const CeedScalar vr = (hr > tiny_h) ? qR.hv * hr / denom_r : 0.0;
 
   CeedScalar dm[3], dp[3];
-  SWEAugmentedRoeFluctuations(gravity, tiny_h, hl, ul, vl, zL, hr, ur, vr, zR, sn, cn, positivity, clamp_l, clamp_r, dm, dp, amax);
+  SWEAugmentedRoeFluctuations(gravity, tiny_h, hl, ul, vl, zL, hr, ur, vr, zR, sn, cn, positivity, clamp_l, clamp_r, sonic_band, dm, dp, amax);
 
   const CeedScalar unl = ul * cn + vl * sn;
   const CeedScalar unr = ur * cn + vr * sn;
@@ -259,10 +312,10 @@ CEED_QFUNCTION_HELPER CeedScalar SWEAugmentedRoeWetness(const CeedScalar h, cons
 /// tiny_h, the jump inside G never shows. For h_wet <= tiny_h this is SWERiemannFlux_AugmentedRoe.
 CEED_QFUNCTION_HELPER void SWERiemannFlux_AugmentedRoeBlended(const CeedScalar gravity, const CeedScalar tiny_h, const CeedScalar h_anuga,
                                                               SWEState qL, SWEState qR, CeedScalar zL, CeedScalar zR, CeedScalar sn, CeedScalar cn,
-                                                              CeedInt positivity, CeedScalar clamp_l, CeedScalar clamp_r, CeedScalar h_wet,
-                                                              CeedScalar flux_L[3], CeedScalar flux_R[3], CeedScalar *amax) {
+                                                              CeedInt positivity, CeedScalar clamp_l, CeedScalar clamp_r, CeedScalar sonic_band,
+                                                              CeedScalar h_wet, CeedScalar flux_L[3], CeedScalar flux_R[3], CeedScalar *amax) {
   if (!(h_wet > tiny_h)) {
-    SWERiemannFlux_AugmentedRoe(gravity, tiny_h, h_anuga, qL, qR, zL, zR, sn, cn, positivity, clamp_l, clamp_r, flux_L, flux_R, amax);
+    SWERiemannFlux_AugmentedRoe(gravity, tiny_h, h_anuga, qL, qR, zL, zR, sn, cn, positivity, clamp_l, clamp_r, sonic_band, flux_L, flux_R, amax);
     return;
   }
   CeedScalar       dw;
@@ -279,7 +332,7 @@ CEED_QFUNCTION_HELPER void SWERiemannFlux_AugmentedRoeBlended(const CeedScalar g
       const SWEState ql = a ? dry : qL, qr = b ? dry : qR;
       if (!(ql.h > tiny_h || qr.h > tiny_h)) continue;
       CeedScalar fl[3], fr[3], am;
-      SWERiemannFlux_AugmentedRoe(gravity, tiny_h, h_anuga, ql, qr, zL, zR, sn, cn, positivity, clamp_l, clamp_r, fl, fr, &am);
+      SWERiemannFlux_AugmentedRoe(gravity, tiny_h, h_anuga, ql, qr, zL, zR, sn, cn, positivity, clamp_l, clamp_r, sonic_band, fl, fr, &am);
       for (CeedInt j = 0; j < 3; j++) {
         flux_L[j] += weight * fl[j];
         flux_R[j] += weight * fr[j];

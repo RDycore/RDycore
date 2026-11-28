@@ -22,6 +22,7 @@
 //   boundary edge : [J_LL]                    (9 values)
 //   cell source   : [J_cc]                    (9 values)
 
+#include "swe_critical_outflow_ceed.h"
 #include "swe_edge_flux_jacobian_ceed.h"
 #include "swe_sources_jacobian_ceed.h"
 
@@ -62,12 +63,12 @@ CEED_QFUNCTION_HELPER int SWEFluxJacobian_Edge(void *ctx, CeedInt Q, const CeedS
     CeedScalar       GL[3], GR[3], J[4][3][3];
     switch (type) {
       case SWE_EDGE_FLUX_HYDRO_RECON:
-        SWEEdgeFluxJacobian_HydroRecon(context->gravity, context->tiny_h, context->h_anuga_regular, qL, qR, geom[4][i], geom[5][i], sn, cn, context->hr_h_wet, GL, GR,
-                                       J);
+        SWEEdgeFluxJacobian_HydroRecon(context->gravity, context->tiny_h, context->h_anuga_regular, qL, qR, geom[4][i], geom[5][i], sn, cn,
+                                       context->hr_h_wet, GL, GR, J);
         break;
       case SWE_EDGE_FLUX_AUGMENTED_ROE:
         SWEEdgeFluxJacobian_AugmentedRoe(context->gravity, context->tiny_h, context->h_anuga_regular, qL, qR, geom[4][i], geom[5][i], sn, cn,
-                                         (CeedInt)(context->augroe_positivity + 0.5), context->augroe_h_wet, GL, GR, J);
+                                         (CeedInt)(context->augroe_positivity + 0.5), context->augroe_sonic_band, context->augroe_h_wet, GL, GR, J);
         break;
       default:
         SWEEdgeFluxJacobian_Roe(context->gravity, context->tiny_h, context->h_anuga_regular, qL, qR, sn, cn, GL, GR, J);
@@ -157,6 +158,15 @@ CEED_QFUNCTION_HELPER int SWEBoundaryFluxJacobian_Mapped(void *ctx, CeedInt Q, c
       CeedScalar flux[3], dFL[3][3], dFR[3][3], dF[3][3], amax;
       SWERiemannFluxJacobian_Roe(gravity, context->tiny_h, context->h_anuga_regular, qL, qR, sn, cn, flux, dFL, dFR, &amax);
       SWEBoundaryFluxTotalJacobian(dFL, dFR, M, dF);
+      if (is_outflow) {
+        // F = w(h, q) F_crit: dF = w dF_crit + F_crit (dw/dq_L)^T (SWECriticalOutflowWeight)
+        CeedScalar       dw_dh, dw_dq;
+        const CeedScalar q     = qL.hu * cn + qL.hv * sn;
+        const CeedScalar w     = SWECriticalOutflowWeight(gravity, qL.h, q, context->outflow_band, &dw_dh, &dw_dq);
+        const CeedScalar dw[3] = {dw_dh, dw_dq * cn, dw_dq * sn};
+        for (CeedInt r = 0; r < 3; r++)
+          for (CeedInt c = 0; c < 3; c++) dF[r][c] = w * dF[r][c] + flux[r] * dw[c];
+      }
       for (CeedInt r = 0; r < 3; r++)
         for (CeedInt c = 0; c < 3; c++) block[3 * r + c][i] = geom[2][i] * dF[r][c];
     } else {

@@ -3,6 +3,7 @@
 #include <private/rdysweimpl.h>
 
 #include "swe_augmented_roe_flux_petsc.h"
+#include "swe_critical_outflow_ceed.h"
 #include "swe_roe_flux_petsc.h"
 
 static PetscErrorCode CreateRiemannStateData(PetscInt num_states, RiemannStateData *data) {
@@ -423,6 +424,7 @@ typedef struct {
   OperatorDiagnostics *diagnostics;            // courant number, boundary fluxes
   PetscReal            tiny_h;                 // minimum water height for wet conditions
   PetscReal            h_anuga_regular;        // ANUGA height parameter used in velocity regularization
+  PetscReal            outflow_band;           // critical-outflow turn-on band (normal Froude number); 0: off
   RiemannStateData     left_states;
   RiemannStateData     right_states;
   RiemannEdgeData      edges;
@@ -462,7 +464,10 @@ static PetscErrorCode ApplyReflectingBC(RDyMesh *mesh, RDyBoundary boundary, Rie
 }
 
 // applies a critical outflow boundary condition, computing
-// fluxes F for the solution vector components X
+// fluxes F for the solution vector components X. The normal discharge q = hu cn + hv sn of the
+// interior cell (not h times its regularized velocity) sets the critical ghost state, whose
+// momenta are stored in datar->hu, datar->hv; the caller regularizes its velocities like any other
+// state, as in the CEED kernel and the analytic Jacobian.
 static PetscErrorCode ApplyCriticalOutflowBC(RDyMesh *mesh, RDyBoundary boundary, RiemannStateData *datal, RiemannStateData *datar,
                                              RiemannEdgeData *data_edge) {
   PetscFunctionBeginUser;
@@ -479,23 +484,22 @@ static PetscErrorCode ApplyCriticalOutflowBC(RDyMesh *mesh, RDyBoundary boundary
     PetscInt left_local_cell_id = edges->cell_ids[2 * edge_id];
 
     if (cells->is_owned[left_local_cell_id]) {
-      PetscReal uperp = datal->u[e] * cn_vec_bnd[e] + datal->v[e] * sn_vec_bnd[e];
-      if (uperp < 0.0) {
+      PetscReal q = datal->hu[e] * cn_vec_bnd[e] + datal->hv[e] * sn_vec_bnd[e];
+      if (q < 0.0) {
         // the flow is not towards the edge -- set dry state, so no flux leaves/enters
         // the domain
-        datal->h[e] = 0.0;
-        datal->u[e] = 0.0;
-        datal->v[e] = 0.0;
-        datar->h[e] = 0.0;
-        datar->u[e] = 0.0;
-        datar->v[e] = 0.0;
+        datal->h[e]  = 0.0;
+        datal->u[e]  = 0.0;
+        datal->v[e]  = 0.0;
+        datar->h[e]  = 0.0;
+        datar->hu[e] = 0.0;
+        datar->hv[e] = 0.0;
       } else {
-        PetscReal q = datal->h[e] * fabs(uperp);
         datar->h[e] = PetscPowReal(Square(q) / GRAVITY, 1.0 / 3.0);
 
         PetscReal velocity = PetscPowReal(GRAVITY * datar->h[e], 0.5);
-        datar->u[e]        = velocity * cn_vec_bnd[e];
-        datar->v[e]        = velocity * sn_vec_bnd[e];
+        datar->hu[e]       = datar->h[e] * velocity * cn_vec_bnd[e];
+        datar->hv[e]       = datar->h[e] * velocity * sn_vec_bnd[e];
       }
     }
   }
@@ -564,6 +568,7 @@ static PetscErrorCode ApplyBoundaryFlux(void *context, PetscOperatorFields field
       break;
     case CONDITION_CRITICAL_OUTFLOW:
       PetscCall(ApplyCriticalOutflowBC(boundary_flux_op->mesh, boundary, datal, datar, data_edge));
+      PetscCall(ComputeRiemannVelocities(tiny_h, h_anuga, datar));
       break;
     default:
       PetscCheck(PETSC_FALSE, comm, PETSC_ERR_USER, "Invalid boundary condition encountered for boundary %" PetscInt_FMT "\n", boundary.id);
@@ -576,6 +581,17 @@ static PetscErrorCode ApplyBoundaryFlux(void *context, PetscOperatorFields field
       break;
     default:
       PetscCheck(PETSC_FALSE, comm, PETSC_ERR_USER, "Unsupported Riemann solver");
+  }
+
+  // turn the critical-outflow flux on continuously as the normal discharge turns outward
+  if (boundary_condition.flow->type == CONDITION_CRITICAL_OUTFLOW && boundary_flux_op->outflow_band > 0.0) {
+    for (PetscInt e = 0; e < boundary.num_edges; ++e) {
+      PetscInt  l = edges->cell_ids[2 * boundary.edge_ids[e]];
+      PetscReal q = u_ptr[n_dof * l + 1] * data_edge->cn[e] + u_ptr[n_dof * l + 2] * data_edge->sn[e];
+      PetscReal dw_dh, dw_dq;
+      PetscReal w = SWECriticalOutflowWeight(GRAVITY, u_ptr[n_dof * l], q, boundary_flux_op->outflow_band, &dw_dh, &dw_dq);
+      for (PetscInt i_dof = 0; i_dof < n_dof; i_dof++) boundary_fluxes_ptr[n_dof * e + i_dof] *= w;
+    }
   }
 
   // accumulate the flux values in f_global
@@ -668,6 +684,7 @@ PetscErrorCode CreatePetscSWEBoundaryFluxOperator(RDyMesh *mesh, const RDyConfig
       .diagnostics           = diagnostics,
       .tiny_h                = config.physics.flow.tiny_h,
       .h_anuga_regular       = config.physics.flow.h_anuga_regular,
+      .outflow_band          = config.physics.flow.outflow_band,
   };
 
   // allocate left/right/edge Riemann data structures
@@ -1266,6 +1283,7 @@ typedef struct {
   PetscReal           *zl, *zr;                // bed elevations of the left/right cells of each interior edge
   RDyAugRoePositivity  positivity;             // bed-source limiting (none, SERGHEI's dt clamp, dt-free clamp)
   PetscReal            h_wet;                  // upper end of the dry band of the blended flux
+  PetscReal            sonic_band;             // sonic band (relative to c~) of the wave-sign switches
   PetscReal           *al_over_l, *ar_over_l;  // A_L/L and A_R/L on each interior edge
   PetscReal           *clamp_l, *clamp_r;      // clamp coefficients A/(2 L dt), updated when dt changes
   PetscReal            clamp_dt;               // time step for which clamp_l/clamp_r were computed
@@ -1342,7 +1360,7 @@ static PetscErrorCode ApplyInteriorFluxAugRoe(void *context, PetscOperatorFields
 
   // compute the left and right fluxes (zero on edges between dry cells)
   PetscCall(ComputeSWEAugmentedRoeFlux(datal, datar, op->zl, op->zr, data_edge->sn, data_edge->cn, tiny_h, positivity, use_clamp ? op->clamp_l : NULL,
-                                       use_clamp ? op->clamp_r : NULL, op->h_wet, fluxes_l, fluxes_r, amax));
+                                       use_clamp ? op->clamp_r : NULL, op->sonic_band, op->h_wet, fluxes_l, fluxes_r, amax));
 
   // accumulate fluxes into the left and right cells
   for (PetscInt e = 0; e < mesh->num_internal_edges; e++) {
@@ -1419,6 +1437,7 @@ PetscErrorCode CreatePetscSWEInteriorFluxAugRoeOperator(RDyMesh *mesh, const RDy
       .h_anuga_regular = config.physics.flow.h_anuga_regular,
       .positivity      = config.physics.flow.augroe_positivity,
       .h_wet           = config.physics.flow.augroe_h_wet,
+      .sonic_band      = config.physics.flow.augroe_sonic_band,
       .clamp_dt        = -1.0,
   };
 

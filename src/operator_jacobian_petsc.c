@@ -17,6 +17,7 @@
 #include <private/rdycoreimpl.h>
 #include <private/rdyoperatorimpl.h>
 
+#include "swe/swe_critical_outflow_ceed.h"
 #include "swe/swe_edge_flux_jacobian_ceed.h"
 #include "swe/swe_sources_jacobian_ceed.h"
 #include "swe/swe_types_petsc.h"
@@ -85,12 +86,11 @@ PetscErrorCode ComputeSWEJacobianHost(Operator *op, Vec u_local, Mat J) {
     PetscReal GL[3], GR[3], Jb[4][3][3], sn = edges->sn[edge_id], cn = edges->cn[edge_id];
     switch (op->config->physics.flow.well_balancing) {
       case WELL_BALANCING_HR:
-        SWEEdgeFluxJacobian_HydroRecon(gravity, tiny_h, h_anuga, qL, qR, zc[l], zc[r], sn, cn,
-                                       op->config->physics.flow.hr_h_wet, GL, GR, Jb);
+        SWEEdgeFluxJacobian_HydroRecon(gravity, tiny_h, h_anuga, qL, qR, zc[l], zc[r], sn, cn, op->config->physics.flow.hr_h_wet, GL, GR, Jb);
         break;
       case WELL_BALANCING_AUGMENTED_ROE:
         SWEEdgeFluxJacobian_AugmentedRoe(gravity, tiny_h, h_anuga, qL, qR, zc[l], zc[r], sn, cn, op->config->physics.flow.augroe_positivity,
-                                         op->config->physics.flow.augroe_h_wet, GL, GR, Jb);
+                                         op->config->physics.flow.augroe_sonic_band, op->config->physics.flow.augroe_h_wet, GL, GR, Jb);
         break;
       default:
         SWEEdgeFluxJacobian_Roe(gravity, tiny_h, h_anuga, qL, qR, sn, cn, GL, GR, Jb);
@@ -160,6 +160,15 @@ PetscErrorCode ComputeSWEJacobianHost(Operator *op, Vec u_local, Mat J) {
       PetscReal flux[3], dFL[3][3], dFR[3][3], dFtot[3][3], amax;
       SWERiemannFluxJacobian_Roe(gravity, tiny_h, h_anuga, qL, qR, sn, cn, flux, dFL, dFR, &amax);
       SWEBoundaryFluxTotalJacobian(dFL, dFR, dqR_dqL, dFtot);
+      if (bc.flow->type == CONDITION_CRITICAL_OUTFLOW) {
+        // F = w(h, q) F_crit: dF = w dF_crit + F_crit (dw/dq_L)^T (SWECriticalOutflowWeight)
+        PetscReal dw_dh, dw_dq;
+        PetscReal q     = qL.hu * cn + qL.hv * sn;
+        PetscReal w     = SWECriticalOutflowWeight(gravity, qL.h, q, op->config->physics.flow.outflow_band, &dw_dh, &dw_dq);
+        PetscReal dw[3] = {dw_dh, dw_dq * cn, dw_dq * sn};
+        for (PetscInt r = 0; r < 3; r++)
+          for (PetscInt c = 0; c < 3; c++) dFtot[r][c] = w * dFtot[r][c] + flux[r] * dw[c];
+      }
       PetscCall(AddBlock(J, l, l, -edges->lengths[edge_id] / cells->areas[l], dFtot));
     }
     PetscCall(PetscFree(bvals));
