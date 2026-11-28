@@ -287,14 +287,18 @@ static void TestBoundaryJacobianVsFD(void **state) {
 // Evaluates the left/right edge fluxes G_L, G_R of the HR (scheme 1) or augmented Roe (scheme 2)
 // residual Q-function for one edge, using weights w_L = -1, w_R = +1 so that
 // cell_L = -G_L and cell_R = G_R.
+// augmented Roe bed-source limiting used by the edge-scheme tests (0 none, 2 dt-free clamp)
+static CeedInt augroe_positivity = 0;
+
 static void EdgeFluxesFromQFunction(int scheme, SWEState qL, SWEState qR, PetscReal zL, PetscReal zR, PetscReal sn, PetscReal cn, PetscReal h_anuga,
                                     PetscReal GL[3], PetscReal GR[3]) {
-  struct SWEContext_ ctx     = {.dtime = 1.0, .tiny_h = TINY_H, .h_anuga_regular = h_anuga, .gravity = G, .xq2018_threshold = 0.0};
-  CeedScalar         geom[6] = {sn, cn, -1.0, 1.0, zL, zR};
-  CeedScalar         ql[3] = {qL.h, qL.hu, qL.hv}, qr[3] = {qR.h, qR.hu, qR.hv};
-  CeedScalar         cl[3], cr[3], fl[3], cnum[2];
-  const CeedScalar  *in[3]  = {geom, ql, qr};
-  CeedScalar        *out[4] = {cl, cr, fl, cnum};
+  struct SWEContext_ ctx = {
+      .dtime = 1.0, .tiny_h = TINY_H, .h_anuga_regular = h_anuga, .gravity = G, .xq2018_threshold = 0.0, .augroe_positivity = augroe_positivity};
+  CeedScalar        geom[6] = {sn, cn, -1.0, 1.0, zL, zR};
+  CeedScalar        ql[3] = {qL.h, qL.hu, qL.hv}, qr[3] = {qR.h, qR.hu, qR.hv};
+  CeedScalar        cl[3], cr[3], fl[3], cnum[2];
+  const CeedScalar *in[3]  = {geom, ql, qr};
+  CeedScalar       *out[4] = {cl, cr, fl, cnum};
   if (scheme == 1) SWEFlux_HydroRecon_Roe(&ctx, 1, in, out);
   else SWEFlux_AugmentedRoe(&ctx, 1, in, out);
   for (int i = 0; i < 3; i++) {
@@ -306,7 +310,7 @@ static void EdgeFluxesFromQFunction(int scheme, SWEState qL, SWEState qR, PetscR
 static void EdgeJacobian(int scheme, SWEState qL, SWEState qR, PetscReal zL, PetscReal zR, PetscReal sn, PetscReal cn, PetscReal h_anuga,
                          PetscReal GL[3], PetscReal GR[3], PetscReal J[4][3][3]) {
   if (scheme == 1) SWEEdgeFluxJacobian_HydroRecon(G, TINY_H, h_anuga, qL, qR, zL, zR, sn, cn, 0, GL, GR, J);
-  else SWEEdgeFluxJacobian_AugmentedRoe(G, TINY_H, h_anuga, qL, qR, zL, zR, sn, cn, GL, GR, J);
+  else SWEEdgeFluxJacobian_AugmentedRoe(G, TINY_H, h_anuga, qL, qR, zL, zR, sn, cn, augroe_positivity, GL, GR, J);
 }
 
 // HR and augmented Roe: the Jacobian routine reproduces the residual Q-function's fluxes, and its
@@ -376,6 +380,52 @@ static void TestEdgeSchemeJacobianVsFD(int scheme) {
 
 static void TestHydroReconJacobianVsFD(void **state) { TestEdgeSchemeJacobianVsFD(1); }
 static void TestAugmentedRoeJacobianVsFD(void **state) { TestEdgeSchemeJacobianVsFD(2); }
+
+// augmented Roe with the dt-free bed-source clamp used by the implicit solver: random states, plus
+// the Houston1km edge (a shallow cell on a 0.27 m bed step), where the clamp is active and changes
+// the flux
+static void TestAugmentedRoeSpeedClampJacobianVsFD(void **state) {
+  augroe_positivity = 2;
+  TestEdgeSchemeJacobianVsFD(2);
+
+  const PetscReal hls[] = {0.0236, 0.0044, 1e-3};
+  for (size_t k = 0; k < sizeof(hls) / sizeof(hls[0]); k++) {
+    // small tangential velocities keep the momentum fluctuations away from the round-off cut-off
+    SWEState  qL = {hls[k], 0.01 * hls[k], 0.074 * hls[k]}, qR = {0.29439, 0.02 * 0.29439, 0.2836 * 0.29439};
+    PetscReal zL = 25.9, zR = 25.633, sn = 1.0, cn = 0.0;
+    PetscReal GL[3], GR[3], J[4][3][3], GL0[3], GR0[3];
+
+    // the clamp is active: the clamped and unclamped mass fluxes differ
+    augroe_positivity = 0;
+    EdgeFluxesFromQFunction(2, qL, qR, zL, zR, sn, cn, 0.0, GL0, GR0);
+    augroe_positivity = 2;
+    EdgeFluxesFromQFunction(2, qL, qR, zL, zR, sn, cn, 0.0, GL, GR);
+    assert_true(GL0[0] > GL[0] + 1e-3);
+
+    EdgeJacobian(2, qL, qR, zL, zR, sn, cn, 0.0, GL, GR, J);
+    PetscReal u[6] = {qL.h, qL.hu, qL.hv, qR.h, qR.hu, qR.hv};
+    for (int c = 0; c < 6; c++) {
+      PetscReal eps = 1e-7 * fmax(1e-3, fabs(u[c])), up[6], um[6];
+      for (int j = 0; j < 6; j++) up[j] = um[j] = u[j];
+      up[c] += eps;
+      um[c] -= eps;
+      PetscReal GLp[3], GRp[3], GLm[3], GRm[3];
+      EdgeFluxesFromQFunction(2, (SWEState){up[0], up[1], up[2]}, (SWEState){up[3], up[4], up[5]}, zL, zR, sn, cn, 0.0, GLp, GRp);
+      EdgeFluxesFromQFunction(2, (SWEState){um[0], um[1], um[2]}, (SWEState){um[3], um[4], um[5]}, zL, zR, sn, cn, 0.0, GLm, GRm);
+      for (int i = 0; i < 3; i++) {
+        PetscReal fdL = (GLp[i] - GLm[i]) / (2.0 * eps), fdR = (GRp[i] - GRm[i]) / (2.0 * eps);
+        PetscReal anL = (c < 3) ? J[0][i][c] : J[1][i][c - 3], anR = (c < 3) ? J[2][i][c] : J[3][i][c - 3];
+        if (!(fabs(fdL - anL) < 1e-5 * fmax(1.0, fabs(fdL))) || !(fabs(fdR - anR) < 1e-5 * fmax(1.0, fabs(fdR)))) {
+          print_message(
+              "clamped augmented Roe Jacobian mismatch, h_L = %g, row %d, column %d: G_L analytic %.10e FD %.10e, G_R analytic %.10e FD %.10e\n",
+              hls[k], i, c, anL, fdL, anR, fdR);
+          fail();
+        }
+      }
+    }
+  }
+  augroe_positivity = 0;
+}
 
 // on a flat edge, HR reduces to plain Roe (identical blocks)
 static void TestHydroReconFlatBedIsRoe(void **state) {
@@ -473,9 +523,11 @@ int main(int argc, char *argv[]) {
   argc_                           = argc;
   argv_                           = argv;
   const struct CMUnitTest tests[] = {
-      cmocka_unit_test(TestRoeFluxJacobianVsFD),      cmocka_unit_test(TestRoeFluxJacobianConsistency), cmocka_unit_test(TestSourceJacobianVsFD),
-      cmocka_unit_test(TestBoundaryJacobianVsFD),     cmocka_unit_test(TestHydroReconJacobianVsFD),     cmocka_unit_test(TestHydroReconFlatBedIsRoe),
-      cmocka_unit_test(TestAugmentedRoeJacobianVsFD), cmocka_unit_test(TestHydroReconPetscVariantVsFD),
+      cmocka_unit_test(TestRoeFluxJacobianVsFD),        cmocka_unit_test(TestRoeFluxJacobianConsistency),
+      cmocka_unit_test(TestSourceJacobianVsFD),         cmocka_unit_test(TestBoundaryJacobianVsFD),
+      cmocka_unit_test(TestHydroReconJacobianVsFD),     cmocka_unit_test(TestHydroReconFlatBedIsRoe),
+      cmocka_unit_test(TestAugmentedRoeJacobianVsFD),   cmocka_unit_test(TestAugmentedRoeSpeedClampJacobianVsFD),
+      cmocka_unit_test(TestHydroReconPetscVariantVsFD),
   };
   return cmocka_run_group_tests(tests, Setup, Teardown);
 }

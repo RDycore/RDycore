@@ -77,13 +77,22 @@ typedef struct {
   PetscReal           xq2018_threshold;  // threshold for the XQ2018's implicit time integration of source term
 } RDyFlowSource;
 
+// positivity treatment of the augmented Roe flux (well_balancing: augmented_roe), which limits
+// the bed-source wave strength so that a shallow cell on a bed step is not over-drained
+typedef enum {
+  AUGROE_POSITIVITY_NONE = 0,  // no limiting
+  AUGROE_POSITIVITY_DT,        // SERGHEI's wet-wet subcritical clamp, bounded by A/(2 L dt) (explicit only)
+  AUGROE_POSITIVITY_SPEED,     // dt-free clamp keeping both intermediate depths non-negative
+} RDyAugRoePositivity;
+
 // physics flow parameters
 typedef struct {
   RDyPhysicsFlowMode   mode;             // flow mode
   PetscReal            tiny_h;           // depth below which no flow occurs
   PetscReal            h_anuga_regular;  // ANUGA height parameter used for velocity regularization.
   RDyFlowSource        source;
-  RDyWellBalanceMethod well_balancing;  // well-balancing method
+  RDyWellBalanceMethod well_balancing;     // well-balancing method
+  RDyAugRoePositivity  augroe_positivity;  // augmented Roe positivity treatment (set from -rdy_augroe_positivity)
 } RDyPhysicsFlow;
 
 typedef struct {

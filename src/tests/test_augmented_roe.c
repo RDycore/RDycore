@@ -188,12 +188,16 @@ static void Velocities(State s, PetscReal *u, PetscReal *v) {
   *v = (s.h > TINY_H) ? s.hv * s.h / (s.h * s.h) : 0.0;
 }
 
+// bed-source limiting used by PetscFluxes/PetscFluctuations (0 none, 2 dt-free clamp); the
+// at-rest tests are run with both
+static PetscInt positivity_mode = 0;
+
 // computes the PETSc-kernel fluxes for the given states and normal
 static void PetscFluxes(State L, State R, PetscReal sn, PetscReal cn, PetscReal flux_l[3], PetscReal flux_r[3], PetscReal *amax) {
   PetscReal ul, vl, ur, vr;
   Velocities(L, &ul, &vl);
   Velocities(R, &ur, &vr);
-  ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, sn, cn, 0.0, 0.0, flux_l, flux_r, amax);
+  ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, sn, cn, positivity_mode, 0.0, 0.0, flux_l, flux_r, amax);
 }
 
 // computes the PETSc-kernel fluctuations for the given states and normal, with
@@ -203,7 +207,8 @@ static void PetscFluctuationsClamped(State L, State R, PetscReal sn, PetscReal c
   PetscReal ul, vl, ur, vr, amax;
   Velocities(L, &ul, &vl);
   Velocities(R, &ur, &vr);
-  ComputeSWEAugmentedRoeFluctuationsPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, sn, cn, clamp_l, clamp_r, dm, dp, &amax);
+  ComputeSWEAugmentedRoeFluctuationsPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, sn, cn, (clamp_l > 0.0) ? 1 : positivity_mode,
+                                              clamp_l, clamp_r, dm, dp, &amax);
 }
 
 // computes the PETSc-kernel fluctuations for the given states and normal (no clamp)
@@ -444,8 +449,8 @@ static void TestSergheiParityWithClamp(void **state) {
     Velocities(R, &ur, &vr);
     SWEState   qL = {L.h, L.hu, L.hv}, qR = {R.h, R.hu, R.hv};
     CeedScalar ceed_flux_l[3], ceed_flux_r[3], ceed_amax, petsc_flux_l[3], petsc_flux_r[3], petsc_amax;
-    SWERiemannFlux_AugmentedRoe(GRAVITY, TINY_H, 0.0, qL, qR, L.z, R.z, 0.0, 1.0, clamp, clamp, ceed_flux_l, ceed_flux_r, &ceed_amax);
-    ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 0.0, 1.0, clamp, clamp, petsc_flux_l, petsc_flux_r,
+    SWERiemannFlux_AugmentedRoe(GRAVITY, TINY_H, 0.0, qL, qR, L.z, R.z, 0.0, 1.0, 1, clamp, clamp, ceed_flux_l, ceed_flux_r, &ceed_amax);
+    ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 0.0, 1.0, 1, clamp, clamp, petsc_flux_l, petsc_flux_r,
                                         &petsc_amax);
 
     PetscReal scale = 1.0 + 0.5 * GRAVITY * (L.h * L.h + R.h * R.h) + fabs(L.hu) + fabs(L.hv) + fabs(R.hu) + fabs(R.hv);
@@ -472,11 +477,53 @@ static void TestShallowCellOnBedStep(void **state) {
     PetscReal ul, vl, ur, vr, flux_l[3], flux_r[3], amax, flux0_l[3], flux0_r[3];
     Velocities(L, &ul, &vl);
     Velocities(R, &ur, &vr);
-    ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 1.0, 0.0, clamp, clamp, flux_l, flux_r, &amax);
-    ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 1.0, 0.0, 0.0, 0.0, flux0_l, flux0_r, &amax);
+    ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 1.0, 0.0, 1, clamp, clamp, flux_l, flux_r, &amax);
+    ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 1.0, 0.0, 0, 0.0, 0.0, flux0_l, flux0_r, &amax);
     assert_true(flux0_l[0] > 0.03);                  // unclamped: drains regardless of depth
     assert_true(flux_l[0] * dt * Ledge / A <= L.h);  // clamped: cannot overdraw the left cell
   }
+}
+
+static void TestPetscCeedDrift(void **state);
+
+// 6d. dt-free clamp (positivity 2) on the Houston1km edge: the mass flux out of the shallow left
+//     cell is bounded by h_L (|u_n,L| + |lambda_1|), so it vanishes with h_L, unlike the
+//     unlimited flux (about 0.04 m^2/s at every depth)
+static void TestSpeedClampVanishingOutflow(void **state) {
+  const PetscReal hls[] = {0.0236, 0.0044, 1e-3, 1e-4, 1e-5, 1e-6};
+  for (size_t k = 0; k < sizeof(hls) / sizeof(hls[0]); k++) {
+    State     L = {hls[k], 0.0, 0.074 * hls[k], 25.9}, R = {0.29439, 0.0, 0.2836 * 0.29439, 25.633};
+    PetscReal ul, vl, ur, vr, flux_l[3], flux_r[3], amax;
+    Velocities(L, &ul, &vl);
+    Velocities(R, &ur, &vr);
+    ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, TINY_H, L.h, ul, vl, L.z, R.h, ur, vr, R.z, 1.0, 0.0, 2, 0.0, 0.0, flux_l, flux_r, &amax);
+    // |lambda_1| <= |u~_n| + c~ <= amax
+    assert_true(flux_l[0] <= L.h * (fabs(vl) + amax) + 1e-14);
+  }
+}
+
+// 6e. dt-free clamp: states at rest are unchanged (the clamp is inactive when lambda_k alpha_k =
+//     beta_k), and the CEED and PETSc kernels agree on random states
+static void TestSpeedClampAtRestAndParity(void **state) {
+  positivity_mode = 2;
+  TestLakeAtRestWetWet(state);
+  TestShorelineAtRest(state);
+  TestLargeDepthRatioAtRest(state);
+  TestPetscCeedDrift(state);
+  positivity_mode = 0;
+
+  // the clamp binds for a good fraction of random wet-wet states
+  int num_clamped = 0;
+  for (int i = 0; i < NUM_RANDOM; i++) {
+    State     L = RandomState(0.0, 2.0), R = RandomState(0.0, 2.0);
+    PetscReal dm0[3], dp0[3], dm2[3], dp2[3];
+    PetscFluctuations(L, R, 0.0, 1.0, dm0, dp0);
+    positivity_mode = 2;
+    PetscFluctuations(L, R, 0.0, 1.0, dm2, dp2);
+    positivity_mode = 0;
+    if (fabs(dm2[0] - dm0[0]) > 1e-12) num_clamped++;
+  }
+  assert_true(num_clamped > 20);
 }
 
 // 7. rotation invariance: rotating the normal and the velocities together
@@ -519,7 +566,7 @@ static void TestPetscCeedDrift(void **state) {
 
     SWEState   qL = {L.h, L.hu, L.hv}, qR = {R.h, R.hu, R.hv};
     CeedScalar ceed_flux_l[3], ceed_flux_r[3], ceed_amax;
-    SWERiemannFlux_AugmentedRoe(GRAVITY, TINY_H, 0.0, qL, qR, L.z, R.z, sn, cn, 0.0, 0.0, ceed_flux_l, ceed_flux_r, &ceed_amax);
+    SWERiemannFlux_AugmentedRoe(GRAVITY, TINY_H, 0.0, qL, qR, L.z, R.z, sn, cn, positivity_mode, 0.0, 0.0, ceed_flux_l, ceed_flux_r, &ceed_amax);
 
     for (int j = 0; j < 3; j++) {
       assert_true(flux_l[j] == ceed_flux_l[j]);
@@ -571,6 +618,8 @@ int main(int argc, char *argv[]) {
       cmocka_unit_test(TestSergheiParity),
       cmocka_unit_test(TestSergheiParityWithClamp),
       cmocka_unit_test(TestShallowCellOnBedStep),
+      cmocka_unit_test(TestSpeedClampVanishingOutflow),
+      cmocka_unit_test(TestSpeedClampAtRestAndParity),
       cmocka_unit_test(TestRotationInvariance),
       cmocka_unit_test(TestPetscCeedDrift),
       cmocka_unit_test(TestZeroEigenvalueGuard),

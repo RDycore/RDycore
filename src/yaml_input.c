@@ -915,6 +915,15 @@ static PetscErrorCode SetMissingValues(RDyConfig* config) {
   } else {
     SET_MISSING_PARAMETER(config->physics.flow.h_anuga_regular, 0.0);
   }
+  // augmented Roe positivity treatment: SERGHEI's dt-dependent clamp for explicit methods, the
+  // dt-free intermediate-state clamp for implicit methods (the dt clamp would make the implicit
+  // residual depend on dt); -rdy_augroe_positivity none|dt|speed overrides the default
+  {
+    const char* const choices[] = {"none", "dt", "speed"};
+    PetscInt          choice    = TemporalIsImplicit(config->numerics.temporal) ? AUGROE_POSITIVITY_SPEED : AUGROE_POSITIVITY_DT;
+    PetscCall(PetscOptionsGetEList(NULL, NULL, "-rdy_augroe_positivity", choices, 3, &choice, NULL));
+    config->physics.flow.augroe_positivity = (RDyAugRoePositivity)choice;
+  }
   if (config->numerics.temporal == TEMPORAL_ARK_IMEX) {
     SET_MISSING_PARAMETER(config->physics.flow.source.method, SOURCE_ARK_IMEX);
   } else if (TemporalIsImplicit(config->numerics.temporal)) {
@@ -1014,6 +1023,8 @@ static PetscErrorCode ValidateConfig(MPI_Comm comm, RDyConfig* config, PetscBool
     PetscCheck(config->numerics.riemann == RIEMANN_ROE, comm, PETSC_ERR_USER, "Implicit temporal methods currently require riemann: roe");
     PetscCheck(config->physics.flow.well_balancing != WELL_BALANCING_BS2002, comm, PETSC_ERR_USER,
                "Implicit temporal methods support well_balancing: none, hydrostatic_reconstruction or augmented_roe (not bradford_sanders_2002)");
+    PetscCheck(config->physics.flow.augroe_positivity != AUGROE_POSITIVITY_DT, comm, PETSC_ERR_USER,
+               "-rdy_augroe_positivity dt (SERGHEI's dt-dependent clamp) is for explicit methods only; use speed or none");
     PetscCheck(!config->numerics.second_order, comm, PETSC_ERR_USER,
                "Implicit temporal methods currently require first-order spatial reconstruction");
     PetscCheck(!config->time.adaptive.enable, comm, PETSC_ERR_USER, "Adaptive time stepping is not supported with implicit temporal methods");

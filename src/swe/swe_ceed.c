@@ -28,12 +28,12 @@ PetscErrorCode CreateSWEQFunctionContext(Ceed ceed, const RDyConfig config, Ceed
   SWEContext swe_ctx;
   PetscCall(PetscCalloc1(1, &swe_ctx));
 
-  swe_ctx->dtime            = 0.0;
-  swe_ctx->tiny_h           = config.physics.flow.tiny_h;
-  swe_ctx->gravity          = 9.806;
-  swe_ctx->xq2018_threshold = config.physics.flow.source.xq2018_threshold;
-  swe_ctx->h_anuga_regular  = config.physics.flow.h_anuga_regular;
-  swe_ctx->wetwet_clamp     = TemporalIsImplicit(config.numerics.temporal) ? 0.0 : 1.0;
+  swe_ctx->dtime             = 0.0;
+  swe_ctx->tiny_h            = config.physics.flow.tiny_h;
+  swe_ctx->gravity           = 9.806;
+  swe_ctx->xq2018_threshold  = config.physics.flow.source.xq2018_threshold;
+  swe_ctx->h_anuga_regular   = config.physics.flow.h_anuga_regular;
+  swe_ctx->augroe_positivity = (CeedScalar)config.physics.flow.augroe_positivity;
 
   PetscCallCEED(CeedQFunctionContextCreate(ceed, qf_context));
   PetscCallCEED(CeedQFunctionContextSetData(*qf_context, CEED_MEM_HOST, CEED_USE_POINTER, sizeof(*swe_ctx), swe_ctx));

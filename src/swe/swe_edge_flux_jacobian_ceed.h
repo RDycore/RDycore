@@ -122,9 +122,12 @@ CEED_QFUNCTION_HELPER SWEDual SWEDualRoundoff(SWEDual a) { return (fabs(a.v) < A
 /// SWEAugmentedRoeFluctuations (swe_augmented_roe_flux_ceed.h) line by line:
 ///   G_L = F_n(U_L) + D^-,  G_R = F_n(U_R) - D^+  (mass components identical)
 ///   D^- = sum_{lambda_k <= 0} (lambda_k alpha_k - beta_k) r_k + entropy-fix terms, D^+ likewise.
+/// positivity = 2 applies the dt-free bed-source clamp lambda_1 h* <= beta <= lambda_3 h*
+/// (differentiated on its active branch); SERGHEI's dt clamp (positivity = 1) is explicit-only and is
+/// not differentiated here.
 CEED_QFUNCTION_HELPER void SWEEdgeFluxJacobian_AugmentedRoe(const CeedScalar gravity, const CeedScalar tiny_h, const CeedScalar h_anuga, SWEState qL,
-                                                            SWEState qR, CeedScalar zl, CeedScalar zr, CeedScalar sn, CeedScalar cn, CeedScalar GL[3],
-                                                            CeedScalar GR[3], CeedScalar J[4][3][3]) {
+                                                            SWEState qR, CeedScalar zl, CeedScalar zr, CeedScalar sn, CeedScalar cn,
+                                                            CeedInt positivity, CeedScalar GL[3], CeedScalar GR[3], CeedScalar J[4][3][3]) {
   SWEEdgeJacobianZero(GL, GR, J);
   if (!(qL.h > tiny_h || qR.h > tiny_h)) return;
 
@@ -199,11 +202,20 @@ CEED_QFUNCTION_HELPER void SWEEdgeFluxJacobian_AugmentedRoe(const CeedScalar gra
     if (zr + hr.v < zl) dzp = SWEDualScale(-1.0, hr);
   }
   // beta_b = 0.5 / c~ * g * (hp - 0.5 |dzp|) * dzp
-  const SWEDual beta_b  = SWEDualScale(0.5 * gravity, SWEDualDiv(SWEDualMul(SWEDualSub(hp, SWEDualScale(0.5, SWEDualAbs(dzp))), dzp), ctilde));
+  SWEDual beta_b = SWEDualScale(0.5 * gravity, SWEDualDiv(SWEDualMul(SWEDualSub(hp, SWEDualScale(0.5, SWEDualAbs(dzp))), dzp), ctilde));
+
+  // dt-free wet-wet subcritical clamp: lambda_1 h* <= beta <= lambda_3 h*, with h* = h_L + alpha_1
+  const CeedScalar hstar = hl.v + alpha[0].v;
+  if (positivity == 2 && lambda[0].v * lambda[2].v < 0.0 && hstar > 0.0 && hl.v > 0.0 && hr.v > 0.0) {
+    const SWEDual hstar_d = SWEDualAdd(hl, alpha[0]);
+    const SWEDual lo      = SWEDualMul(lambda[0], hstar_d);
+    const SWEDual hi      = SWEDualMul(lambda[2], hstar_d);
+    if (beta_b.v < lo.v) beta_b = lo;
+    if (beta_b.v > hi.v) beta_b = hi;
+  }
   const SWEDual beta[3] = {beta_b, SWEDualConst(0.0), SWEDualScale(-1.0, beta_b)};
 
   // intermediate depths, guarding against vanishing eigenvalues (branch selection on values)
-  const CeedScalar hstar  = hl.v + alpha[0].v;
   const CeedScalar eig_lo = AUGMENTED_ROE_EIG_EPS_CEED * ctilde.v;
   int              l1_neg = (fabs(lambda[0].v) > eig_lo) && (hstar - beta[0].v / lambda[0].v < -tol);
   int              l2_neg = (fabs(lambda[2].v) > eig_lo) && (hstar + beta[2].v / lambda[2].v < -tol);

@@ -88,7 +88,8 @@ PetscErrorCode ComputeSWEJacobianHost(Operator *op, Vec u_local, Mat J) {
         SWEEdgeFluxJacobian_HydroRecon(gravity, tiny_h, h_anuga, qL, qR, zc[l], zc[r], sn, cn, CeedEnabled() ? 0 : 1, GL, GR, Jb);
         break;
       case WELL_BALANCING_AUGMENTED_ROE:
-        SWEEdgeFluxJacobian_AugmentedRoe(gravity, tiny_h, h_anuga, qL, qR, zc[l], zc[r], sn, cn, GL, GR, Jb);
+        SWEEdgeFluxJacobian_AugmentedRoe(gravity, tiny_h, h_anuga, qL, qR, zc[l], zc[r], sn, cn, op->config->physics.flow.augroe_positivity, GL, GR,
+                                         Jb);
         break;
       default:
         SWEEdgeFluxJacobian_Roe(gravity, tiny_h, h_anuga, qL, qR, sn, cn, GL, GR, Jb);

@@ -17,12 +17,8 @@
 //
 // Differences from SERGHEI:
 //   * friction is not folded into the bed-source wave strength beta
-//   * the dt-dependent wet-wet subcritical clamp is applied only when the
-//     caller passes positive clamp coefficients (explicit time stepping); the
-//     implicit solver passes zero, since the clamp makes the residual depend on
-//     dt and non-smooth
-//   * SERGHEI's dx is replaced on each side by A/L (cell area over edge length),
-//     which gives the same update dt/dx*flux on an unstructured mesh
+//   * the bed-source wave strength is limited according to `positivity`
+//     (0 none, 1 SERGHEI's dt clamp, 2 dt-free clamp; see the CEED twin)
 //   * divisions by lambda_1 and lambda_3 in the intermediate depths are guarded
 
 // fluctuations with a magnitude below this value are zeroed
@@ -41,16 +37,17 @@
 /// @param [in]  hl, ul, vl, zl left depth, velocities, and bed elevation
 /// @param [in]  hr, ur, vr, zr right depth, velocities, and bed elevation
 /// @param [in]  sn, cn  sine and cosine of the edge normal angle
-/// @param [in]  clamp_l, clamp_r coefficients A/(2 L dt) of the wet-wet subcritical clamp for
-///                      the left and right cells (SERGHEI's dx/(2 dt)); zero or negative disables it
+/// @param [in]  positivity bed-source limiting: 0 none, 1 SERGHEI's dt clamp, 2 dt-free clamp
+/// @param [in]  clamp_l, clamp_r coefficients A/(2 L dt) of SERGHEI's clamp for the left and
+///                      right cells (SERGHEI's dx/(2 dt)); used only when positivity == 1
 /// @param [out] dm      fluctuation D- sent to the left cell
 /// @param [out] dp      fluctuation D+ sent to the right cell
 /// @param [out] amax    maximum wave speed |u~n| + c~
 static void ComputeSWEAugmentedRoeFluctuationsPointwise(const PetscReal gravity, const PetscReal tol, const PetscReal hl, const PetscReal ul,
                                                         const PetscReal vl, const PetscReal zl, const PetscReal hr, const PetscReal ur,
                                                         const PetscReal vr, const PetscReal zr, const PetscReal sn, const PetscReal cn,
-                                                        const PetscReal clamp_l, const PetscReal clamp_r, PetscReal dm[3], PetscReal dp[3],
-                                                        PetscReal *amax) {
+                                                        const PetscInt positivity, const PetscReal clamp_l, const PetscReal clamp_r, PetscReal dm[3],
+                                                        PetscReal dp[3], PetscReal *amax) {
   const PetscReal nx = cn, ny = sn;
   const PetscReal sqrt_gravity = PetscSqrtReal(gravity);
 
@@ -119,10 +116,14 @@ static void ComputeSWEAugmentedRoeFluctuationsPointwise(const PetscReal gravity,
   }
   PetscReal beta_b = 0.5 / ctilde * gravity * (hp - 0.5 * PetscAbsReal(dzp)) * dzp;
 
-  // SERGHEI's wet-wet subcritical correction (see the CEED twin)
-  if (clamp_l > 0.0 && clamp_r > 0.0 && lambda[0] * lambda[2] < 0.0 && hl + alpha[0] > 0.0 && hl > 0.0 && hr > 0.0) {
-    beta_b = PetscMax(beta_b, alpha[0] * lambda[0] - hl * clamp_l);
-    beta_b = PetscMin(beta_b, -alpha[2] * lambda[2] + hr * clamp_r);
+  // wet-wet subcritical correction (see the CEED twin)
+  if (positivity > 0 && lambda[0] * lambda[2] < 0.0 && hl + alpha[0] > 0.0 && hl > 0.0 && hr > 0.0) {
+    const PetscReal cl = (positivity == 1) ? clamp_l : -lambda[0];
+    const PetscReal cr = (positivity == 1) ? clamp_r : lambda[2];
+    if (cl > 0.0 && cr > 0.0) {
+      beta_b = PetscMax(beta_b, alpha[0] * lambda[0] - hl * cl);
+      beta_b = PetscMin(beta_b, -alpha[2] * lambda[2] + hr * cr);
+    }
   }
   const PetscReal beta[3] = {beta_b, 0.0, -beta_b};
 
@@ -181,16 +182,17 @@ static void ComputeSWEAugmentedRoeFluctuationsPointwise(const PetscReal gravity,
 /// as exactly dry, consistent with their velocities being zero; otherwise a
 /// film thinner than tol could still trigger the entropy fix and receive
 /// momentum through it on a wet/dry edge. At least one of hl, hr must exceed
-/// tol. clamp_l and clamp_r are the wet-wet subcritical clamp coefficients
-/// A/(2 L dt); pass 0 to disable the clamp.
+/// tol. positivity, clamp_l and clamp_r select the bed-source limiting; pass
+/// positivity = 0 to disable it.
 static void ComputeSWEAugmentedRoeFluxPointwise(const PetscReal gravity, const PetscReal tol, const PetscReal hl_in, const PetscReal ul,
                                                 const PetscReal vl, const PetscReal zl, const PetscReal hr_in, const PetscReal ur, const PetscReal vr,
-                                                const PetscReal zr, const PetscReal sn, const PetscReal cn, const PetscReal clamp_l,
-                                                const PetscReal clamp_r, PetscReal flux_l[3], PetscReal flux_r[3], PetscReal *amax) {
+                                                const PetscReal zr, const PetscReal sn, const PetscReal cn, const PetscInt positivity,
+                                                const PetscReal clamp_l, const PetscReal clamp_r, PetscReal flux_l[3], PetscReal flux_r[3],
+                                                PetscReal *amax) {
   const PetscReal hl = (hl_in > tol) ? hl_in : 0.0, hr = (hr_in > tol) ? hr_in : 0.0;
 
   PetscReal dm[3], dp[3];
-  ComputeSWEAugmentedRoeFluctuationsPointwise(gravity, tol, hl, ul, vl, zl, hr, ur, vr, zr, sn, cn, clamp_l, clamp_r, dm, dp, amax);
+  ComputeSWEAugmentedRoeFluctuationsPointwise(gravity, tol, hl, ul, vl, zl, hr, ur, vr, zr, sn, cn, positivity, clamp_l, clamp_r, dm, dp, amax);
 
   const PetscReal unl = ul * cn + vl * sn;
   const PetscReal unr = ur * cn + vr * sn;
@@ -211,14 +213,16 @@ static void ComputeSWEAugmentedRoeFluxPointwise(const PetscReal gravity, const P
 /// @param [in]  zl, zr   left and right cell bed elevations on the edges
 /// @param [in]  sn, cn   sines and cosines of the edge normal angles
 /// @param [in]  tiny_h   depth below which a cell is considered dry
-/// @param [in]  clamp_l, clamp_r per-edge wet-wet clamp coefficients A/(2 L dt), or NULL to disable
+/// @param [in]  positivity bed-source limiting: 0 none, 1 SERGHEI's dt clamp, 2 dt-free clamp
+/// @param [in]  clamp_l, clamp_r per-edge coefficients A/(2 L dt) of SERGHEI's clamp (positivity 1)
 /// @param [out] fluxes_l fluxes seen by the left cells (length 3*N)
 /// @param [out] fluxes_r fluxes seen by the right cells (length 3*N)
 /// @param [out] amax     maximum wave speeds on the edges (length N)
 /// @return 0 on success, or a non-zero error code on failure
 static PetscErrorCode ComputeSWEAugmentedRoeFlux(RiemannStateData *datal, RiemannStateData *datar, const PetscReal *zl, const PetscReal *zr,
-                                                 const PetscReal *sn, const PetscReal *cn, const PetscReal tiny_h, const PetscReal *clamp_l,
-                                                 const PetscReal *clamp_r, PetscReal *fluxes_l, PetscReal *fluxes_r, PetscReal *amax) {
+                                                 const PetscReal *sn, const PetscReal *cn, const PetscReal tiny_h, const PetscInt positivity,
+                                                 const PetscReal *clamp_l, const PetscReal *clamp_r, PetscReal *fluxes_l, PetscReal *fluxes_r,
+                                                 PetscReal *amax) {
   PetscFunctionBeginUser;
 
   PetscAssert(datal->num_states == datar->num_states, PETSC_COMM_WORLD, PETSC_ERR_ARG_SIZ, "Size of data left and right of edges is not the same!");
@@ -226,8 +230,8 @@ static PetscErrorCode ComputeSWEAugmentedRoeFlux(RiemannStateData *datal, Rieman
   for (PetscInt i = 0; i < datal->num_states; ++i) {
     if (datal->h[i] > tiny_h || datar->h[i] > tiny_h) {
       ComputeSWEAugmentedRoeFluxPointwise(GRAVITY, tiny_h, datal->h[i], datal->u[i], datal->v[i], zl[i], datar->h[i], datar->u[i], datar->v[i], zr[i],
-                                          sn[i], cn[i], clamp_l ? clamp_l[i] : 0.0, clamp_r ? clamp_r[i] : 0.0, &fluxes_l[3 * i], &fluxes_r[3 * i],
-                                          &amax[i]);
+                                          sn[i], cn[i], positivity, clamp_l ? clamp_l[i] : 0.0, clamp_r ? clamp_r[i] : 0.0, &fluxes_l[3 * i],
+                                          &fluxes_r[3 * i], &amax[i]);
     } else {
       for (PetscInt j = 0; j < 3; j++) fluxes_l[3 * i + j] = fluxes_r[3 * i + j] = 0.0;
       amax[i] = 0.0;

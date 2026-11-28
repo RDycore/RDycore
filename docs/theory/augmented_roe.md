@@ -95,27 +95,53 @@ there), and friction remains a cell source term, integrated as configured by
 * SERGHEI's time-step reduction (which caps the time step so that no cell
   loses more water than it holds) is not used: RDycore runs with a time step
   chosen by the user.
-* SERGHEI's wet-wet subcritical clamp on $\beta_B$, which limits how much
-  water an edge can drain from a cell in one step, is not used.
+* SERGHEI's wet-wet subcritical clamp on $\beta_B$ is written for an
+  unstructured mesh, with SERGHEI's $\Delta x$ replaced on each side of the
+  edge by $A/L$ (cell area over edge length), and it is applied only in
+  explicit runs (see below). Implicit runs use a time-step-free version.
 * Divisions by $\lambda_1$ and $\lambda_3$ in the intermediate depths are
   guarded.
 
-Without the time-step reduction and the subcritical clamp, positivity at moving
-shorelines relies on the wet/dry treatment alone, and that treatment applies
-only when the cell receiving a negative intermediate depth is dry
-($h \le$ `tiny_h`). Consider a thin film just above a step whose lower
-neighbour's water surface lies below the film's bed. The clipped $\beta_B$ is
-then the deep water's hydrostatic push $g h_{\text{deep}}^2/(4\tilde{c})$,
-and $\tilde{c}$ comes from the mean depth, so the film-side intermediate depth
-$h^*_3$ can be negative and hundreds of times larger in magnitude than the
-film. Since the film is not dry, the regular split still sends the wave into
-it. Its depth stays non-negative only for an edge Courant number below about
-$h_{\text{film}}/|h^*_3|$, which tends to zero as the shoreline recedes. A
-frictionless Thacker parabolic bowl at a fixed Courant number of about 0.09
-therefore loses positivity (a $7.7\times10^{-6}$ m film lost 117% of its water
-in one step) and diverges. With friction the same case remains stable, but
-shows spurious velocities in thin films at the shoreline. Cases with moving
-shorelines should be checked for negative depths.
+## Positivity at bed steps
+
+The wet/dry treatment applies only when the cell receiving a negative
+intermediate depth is dry ($h \le$ `tiny_h`). A cell holding a few
+millimetres next to a bed step can still have a negative intermediate depth.
+In the regular, subcritical case the mass flux leaving the left cell is
+
+$$
+G_{L,1} = h_L\,(u_{n,L} - \lambda_1) + \lambda_1 h_L^*,
+\qquad h_L^* = h_L + \alpha_1 - \beta_1/\lambda_1 ,
+$$
+
+so with $h_L^* < 0$ the term $|\lambda_1|\,|h_L^*|$ drains the cell at a rate
+that does not go to zero with its depth. On the Houston1km case this
+emptied cells at any time step (negative depths with $\Delta t = 2$ s as
+well as 10 s), and later produced spurious velocities and NaN.
+
+The bed-source strength is therefore limited. The choice is made with
+`-rdy_augroe_positivity none|dt|speed`:
+
+* `dt` (default for explicit methods): SERGHEI's wet-wet subcritical clamp,
+  $\lambda_1\alpha_1 - h_L A_L/(2L\Delta t) \le \beta_1 \le
+  -\lambda_3\alpha_3 + h_R A_R/(2L\Delta t)$ when $\lambda_1 < 0 < \lambda_3$,
+  $h_L + \alpha_1 > 0$ and both cells are wet. The bed-source part of each wave
+  can then remove at most half of a cell's water in one step.
+* `speed` (default for implicit methods): the same clamp with
+  $A/(2L\Delta t)$ replaced by the wave speeds $|\lambda_1|$ and $\lambda_3$,
+  which reduces to $\lambda_1 h^* \le \beta_1 \le \lambda_3 h^*$ with
+  $h^* = h_L + \alpha_1$. This keeps both intermediate depths non-negative, so
+  the outflow from a cell is bounded by $h(|u_n| + |\lambda|)$ and vanishes with
+  its depth. It needs no time step, keeps the lake at rest exact, and its
+  derivative is included in the implicit solver's Jacobian. `dt` is rejected
+  for implicit methods.
+* `none`: no limiting (the behaviour before this option was added).
+
+With `dt`, a cell draining through several edges can still overshoot slightly
+(Houston1km keeps depths above $-1.5\times10^{-7}$ m). Cases with moving
+shorelines should still be checked for negative depths. The derivation is
+given in the RDycore SWE equations document (section "Positivity of the
+augmented Roe flux at bed steps").
 
 ## Limitations
 
