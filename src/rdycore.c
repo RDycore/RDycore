@@ -274,6 +274,7 @@ PetscErrorCode RDyDestroy(RDy* rdy) {
   PetscCall(RDyDestroyBoundaries(rdy));
 
   // destroy solver
+  PetscCall(RDyCloseTimeStepHistory(*rdy));
   if ((*rdy)->ts) TSDestroy(&((*rdy)->ts));
   PetscCall(RDyHeatDestroy(*rdy));
 

@@ -415,6 +415,7 @@ output:
   batch_size: 1
   time_series:
     boundary_fluxes: 10
+    time_steps: true
     observations:
       interval: 10
       sites:
@@ -458,6 +459,15 @@ time series data (**but excluding checkpoint data**). Relevant parameters are
   is useful for inspection and possibly even coupling. Parameters:
     * `boundary_fluxes`: the interval (number of timesteps) at which boundary
       flux data is appended to a tab-delimited text file
+    * `time_steps`: if `true`, the time step history is written to
+      `<directory>/<prefix>-time_steps.dat`, one line per step attempt: step number,
+      start time and step size (seconds), status (`accepted`, `rejected` or `nonfinite`),
+      the edge and per-cell Courant numbers of the step, the step size proposed next, and
+      the constraint that set it (`edge`, `cell`, `dry`, or `fixed` without per-step
+      control). The command-line option `-time_step_history` turns it on as well. Only
+      process 0 writes the file; a restart appends to it. It is available with
+      `time.adaptive` and for fixed-step `euler` runs, where it does not change the
+      solution.
     * `observations`: allows the specification of **observation sites**--points in space at which
       the components of the solution vector are sampled and possibly averaged. When using the
       RDycore driver, observations are written to a tab-delimited text file. Parameters include:

@@ -231,6 +231,9 @@ struct _p_RDy {
     PetscReal interval_min_dt_cell;       // global min per-cell CFL time step over accepted steps of the coupling interval
     PetscReal interval_max_cell_courant;  // global max per-cell Courant number over accepted steps of the coupling interval
     Vec       cell_courant_seq;           // sequential view of the owned part of the global per-cell Courant vector
+    PetscBool write_history;              // write one line per step attempt to <prefix>-time_steps.dat (rank 0)?
+    PetscBool history_open;               // has the history file been opened (on all ranks)?
+    FILE*     history_fp;                 // history file (NULL except on rank 0)
     PetscInt  interval_num_steps;         // accepted steps in the coupling interval
     PetscInt  interval_num_rejected;      // rejected steps in the coupling interval
     PetscBool check_courant;              // fail if the interval max Courant number exceeds check_courant_factor x target?
@@ -295,6 +298,8 @@ PETSC_INTERN PetscErrorCode WriteXDMFOutput(TS, PetscInt, PetscReal, Vec, void*)
 PETSC_INTERN PetscErrorCode RDyTSAdaptCFLRegister(void);
 PETSC_INTERN PetscErrorCode RDyTSAdaptCFLSetControl(TSAdapt, PetscBool);
 PETSC_INTERN PetscErrorCode RDyResetCFLDiagnostics(RDy);
+PETSC_INTERN PetscErrorCode RDyFlushTimeStepHistory(RDy);
+PETSC_INTERN PetscErrorCode RDyCloseTimeStepHistory(RDy);
 
 PETSC_INTERN PetscErrorCode InitCheckpoints(RDy);
 PETSC_INTERN PetscErrorCode ReadCheckpointFile(RDy, const char*);

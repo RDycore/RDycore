@@ -220,6 +220,7 @@ typedef struct {
 // time series output interval parameters appended to files
 typedef struct {
   PetscInt               boundary_fluxes;  // written to "boundary_fluxes.dat" [steps between outputs]
+  PetscBool              time_steps;       // write the time step history to "<prefix>-time_steps.dat"
   RDyObservationsSection observations;
 } RDyTimeSeries;
 

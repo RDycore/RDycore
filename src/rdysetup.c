@@ -129,6 +129,9 @@ PetscErrorCode OverrideParameters(RDy rdy) {
       PetscCheck(rdy->config.time.adaptive.max_cell_courant_number > 0.0 && rdy->config.time.adaptive.max_cell_courant_number <= 1.0, rdy->comm,
                  PETSC_ERR_USER, "max_cell_courant_number must be in (0, 1]");
     }
+    rdy->cfl.write_history = rdy->config.output.time_series.time_steps;
+    PetscCall(PetscOptionsBool("-time_step_history", "write the time step history (one line per step attempt) to <output>/<prefix>-time_steps.dat",
+                               "", rdy->cfl.write_history, &rdy->cfl.write_history, NULL));
     rdy->cfl.check_courant_factor = 1.0;
     PetscCall(PetscOptionsReal("-adaptive_check_courant",
                                "with adaptive dt, fail if a coupling interval's max Courant number exceeds this factor x target", "",
@@ -1302,10 +1305,16 @@ PetscErrorCode InitSolver(RDy rdy) {
   // with adaptive time stepping, the CFL time step is computed in every RHS
   // evaluation and the "rdycfl" TSAdapt either controls the step size
   // (method: step) or records CFL diagnostics for RDyAdvance (method: interval)
-  rdy->cfl.track = time_adapt->enable;
+  // A time step history of a fixed-dt run uses the same adaptor in record-only
+  // mode, which keeps the step size like TSADAPTNONE. Only TSEULER uses
+  // TSADAPTNONE by default (TSRK adapts by error estimate), so only it is
+  // supported without time.adaptive.
+  PetscCheck(time_adapt->enable || !rdy->cfl.write_history || rdy->config.numerics.temporal == TEMPORAL_EULER, rdy->comm, PETSC_ERR_USER,
+             "The time step history (-time_step_history / output.time_series.time_steps) requires time.adaptive or temporal: euler");
+  rdy->cfl.track = (time_adapt->enable || rdy->cfl.write_history) ? PETSC_TRUE : PETSC_FALSE;
   PetscCall(RDyResetCFLDiagnostics(rdy));
   if (rdy->cfl.cell_courant_seq) PetscCall(VecDestroy(&rdy->cfl.cell_courant_seq));  // the mesh may have changed (AMR)
-  if (time_adapt->enable) {
+  if (rdy->cfl.track) {
     PetscCall(EnableOperatorCellCourantNumbers(rdy->operator));
     TSAdapt adapt;
     PetscCall(RDyTSAdaptCFLRegister());

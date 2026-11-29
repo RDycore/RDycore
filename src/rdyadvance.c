@@ -356,6 +356,8 @@ PetscErrorCode RDyAdvance(RDy rdy) {
     PetscPreLoadEnd();
   }
 
+  PetscCall(RDyFlushTimeStepHistory(rdy));
+
   if (time_adapt->enable) {
     RDyLogDetail(rdy,
                  "Adaptive dt: %" PetscInt_FMT " steps (%" PetscInt_FMT " rejected), max Courant numbers %g (edge, limit %g) and %g (cell, limit %g)",

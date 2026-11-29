@@ -320,7 +320,8 @@ static const cyaml_schema_value_t output_field_schema = {
 
 // mapping of time_series fields to members of RDyTimeSeries
 static const cyaml_schema_field_t output_time_series_fields_schema[] = {
-    CYAML_FIELD_INT("boundary_fluxes", CYAML_FLAG_DEFAULT, RDyTimeSeries, boundary_fluxes),
+    CYAML_FIELD_INT("boundary_fluxes", CYAML_FLAG_OPTIONAL, RDyTimeSeries, boundary_fluxes),
+    CYAML_FIELD_BOOL("time_steps", CYAML_FLAG_OPTIONAL, RDyTimeSeries, time_steps),
     CYAML_FIELD_MAPPING("observations", CYAML_FLAG_OPTIONAL, RDyTimeSeries, observations, observations_fields_schema),
     CYAML_FIELD_END
 };
