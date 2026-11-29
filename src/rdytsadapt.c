@@ -238,5 +238,6 @@ PetscErrorCode RDyResetCFLDiagnostics(RDy rdy) {
   rdy->cfl.interval_max_cell_courant = 0.0;
   rdy->cfl.interval_num_steps        = 0;
   rdy->cfl.interval_num_rejected     = 0;
+  if (rdy->cfl.cell_rate_max) PetscCall(VecZeroEntries(rdy->cfl.cell_rate_max));
   PetscFunctionReturn(PETSC_SUCCESS);
 }

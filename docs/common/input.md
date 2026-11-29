@@ -836,7 +836,10 @@ Two methods are available:
 * `interval`: the time step is chosen once per coupling interval, from the smallest CFL
   time steps of the previous interval, and the interval is divided into equal steps. The
   time step cannot react to a speed-up within an interval, so the Courant numbers can
-  exceed their limits; the first interval runs at `initial_time_step`. Prefer `step` for
+  exceed their limits; the first interval runs at `initial_time_step`. Without a time step history, each process keeps a running
+  maximum of its per-cell Courant numbers on the device and the processes combine them once per
+  coupling interval, so this method adds no synchronization or communication to each step; the
+  combined value bounds the per-cell Courant number from above. Prefer `step` for
   rapidly changing flows.
 
 The coupling interval is always ended exactly, by shortening the last step if needed.

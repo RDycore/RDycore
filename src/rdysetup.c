@@ -1218,7 +1218,18 @@ static PetscErrorCode OperatorRHSFunction(TS ts, PetscReal t, Vec U, Vec F, void
 
   // record the CFL time step (dt / Courant) of this evaluation for adaptive
   // time stepping (local minimum; reduced by the TSAdapt once per step)
-  if (rdy->cfl.track) {
+  if (rdy->cfl.lazy) {
+    // interval method: keep the elementwise maximum of this rank's partial
+    // per-cell Courant rates (Courant number / dt) on the device
+    if (dt > 0.0) {
+      Vec cell_local;
+      PetscCall(DMGetLocalVector(rdy->dm_1dof, &cell_local));
+      PetscCall(ComputeOperatorCellCourantNumbers(op, cell_local));
+      PetscCall(VecScale(cell_local, 1.0 / dt));
+      PetscCall(VecPointwiseMax(rdy->cfl.cell_rate_max, rdy->cfl.cell_rate_max, cell_local));
+      PetscCall(DMRestoreLocalVector(rdy->dm_1dof, &cell_local));
+    }
+  } else if (rdy->cfl.track) {
     // per-cell Courant numbers: each rank sums the edges it owns into a local
     // cell vector, and the local-to-global addition completes the sums for
     // cells on partition boundaries. The edge maximum (if needed) is reduced
@@ -1330,10 +1341,24 @@ PetscErrorCode InitSolver(RDy rdy) {
                                             time_adapt->target_courant_number < time_adapt->max_cell_courant_number))
                           ? PETSC_TRUE
                           : PETSC_FALSE;
-  PetscCall(RDyResetCFLDiagnostics(rdy));
+  // The interval method needs only the largest per-cell Courant rate of each
+  // coupling interval. Without a time step history (which reports every step),
+  // each RHS evaluation keeps an elementwise maximum of this rank's partial
+  // per-cell rates on the device, with no sync or communication; RDyAdvance
+  // completes the sums across ranks once per interval. The sum of per-rank
+  // maxima bounds the maximum of the sums, so the step chosen is conservative.
+  rdy->cfl.lazy = (time_adapt->enable && time_adapt->method == TIME_ADAPTIVE_INTERVAL && !rdy->cfl.write_history) ? PETSC_TRUE : PETSC_FALSE;
+  if (rdy->cfl.lazy) rdy->cfl.track_edge = PETSC_FALSE;                              // the edge Courant number is bounded by the per-cell one
   if (rdy->cfl.cell_courant_seq) PetscCall(VecDestroy(&rdy->cfl.cell_courant_seq));  // the mesh may have changed (AMR)
-  if (rdy->cfl.track) {
-    PetscCall(EnableOperatorCellCourantNumbers(rdy->operator));
+  if (rdy->cfl.cell_rate_max) PetscCall(VecDestroy(&rdy->cfl.cell_rate_max));
+  if (rdy->cfl.track) PetscCall(EnableOperatorCellCourantNumbers(rdy->operator));
+  if (rdy->cfl.lazy) {
+    PetscCall(DMCreateLocalVector(rdy->dm_1dof, &rdy->cfl.cell_rate_max));
+    // fixed steps within an interval: no adaptor (TSRK would otherwise adapt by error estimate)
+    TSAdapt adapt;
+    PetscCall(TSGetAdapt(rdy->ts, &adapt));
+    PetscCall(TSAdaptSetType(adapt, TSADAPTNONE));
+  } else if (rdy->cfl.track) {
     TSAdapt adapt;
     PetscCall(RDyTSAdaptCFLRegister());
     PetscCall(TSGetAdapt(rdy->ts, &adapt));
@@ -1341,6 +1366,7 @@ PetscErrorCode InitSolver(RDy rdy) {
     PetscCall(RDyTSAdaptCFLSetControl(adapt, step_control));
     if (step_control) PetscCall(TSSetMaxStepRejections(rdy->ts, 100));
   }
+  PetscCall(RDyResetCFLDiagnostics(rdy));
 
   // apply any solver-related options supplied on the command line
   PetscCall(TSSetFromOptions(rdy->ts));

@@ -359,8 +359,9 @@ PetscErrorCode RDyAdvance(RDy rdy) {
   PetscCall(RDyFlushTimeStepHistory(rdy));
 
   // the CFL adaptor checks the solution for NaN/Inf only every
-  // nonfinite_check_interval steps, so check it at the end of every interval
-  if (rdy->cfl.track && rdy->cfl.nonfinite_check_interval > 1) {
+  // nonfinite_check_interval steps (and the lazy interval method not at all),
+  // so check it at the end of every interval
+  if (rdy->cfl.track && (rdy->cfl.lazy || rdy->cfl.nonfinite_check_interval > 1)) {
     PetscReal u_max;
     PetscCall(VecNorm(rdy->u_global, NORM_INFINITY, &u_max));
     PetscCheck(!PetscIsInfOrNanReal(u_max), rdy->comm, PETSC_ERR_FP,
@@ -369,8 +370,34 @@ PetscErrorCode RDyAdvance(RDy rdy) {
                ConvertTimeFromSeconds(next_coupling_time, rdy->config.time.unit));
   }
 
+  // lazy interval method: complete the per-cell rate maxima across ranks (one
+  // communication and one reduction per interval). The edge Courant number
+  // never exceeds the per-cell one, so the per-cell bound serves both limits.
+  if (rdy->cfl.lazy) {
+    Vec       rate_global;
+    PetscReal max_rate;
+    PetscInt  end_step;
+    PetscCall(DMGetGlobalVector(rdy->dm_1dof, &rate_global));
+    PetscCall(VecZeroEntries(rate_global));
+    PetscCall(DMLocalToGlobal(rdy->dm_1dof, rdy->cfl.cell_rate_max, ADD_VALUES, rate_global));
+    PetscCall(VecNorm(rate_global, NORM_INFINITY, &max_rate));
+    PetscCall(DMRestoreGlobalVector(rdy->dm_1dof, &rate_global));
+    PetscCall(TSGetStepNumber(rdy->ts, &end_step));
+    rdy->cfl.interval_num_steps = end_step - step;
+    if (max_rate > 0.0) {
+      rdy->cfl.interval_min_dt_cell      = 1.0 / max_rate;
+      rdy->cfl.interval_min_dt           = 1.0 / max_rate;
+      rdy->cfl.interval_max_cell_courant = rdy->dt * max_rate;
+      rdy->cfl.interval_max_courant      = rdy->dt * max_rate;
+    }
+  }
+
   if (time_adapt->enable) {
-    if (rdy->cfl.track_edge) {
+    if (rdy->cfl.lazy) {
+      RDyLogDetail(rdy, "Adaptive dt: %" PetscInt_FMT " steps, max Courant number at most %g (per-cell bound; limits %g edge, %g cell)",
+                   rdy->cfl.interval_num_steps, rdy->cfl.interval_max_cell_courant, time_adapt->target_courant_number,
+                   time_adapt->max_cell_courant_number);
+    } else if (rdy->cfl.track_edge) {
       RDyLogDetail(
           rdy, "Adaptive dt: %" PetscInt_FMT " steps (%" PetscInt_FMT " rejected), max Courant numbers %g (edge, limit %g) and %g (cell, limit %g)",
           rdy->cfl.interval_num_steps, rdy->cfl.interval_num_rejected, rdy->cfl.interval_max_courant, time_adapt->target_courant_number,
