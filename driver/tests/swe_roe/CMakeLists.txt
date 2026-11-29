@@ -134,7 +134,20 @@ file (COPY
 foreach(np 1 2)
   foreach(config basic)
     foreach(lang ${supported_languages})
-      add_test(houston_${lang}_np_${np}_${config} ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${rdycore_${lang}_driver} Houston1km.DirichletBC.adaptive_timestep.yaml -homogeneous_rain_file Houston1km.rain.${PETSC_ID_TYPE}.bin -homogeneous_bc_file Houston1km.bc.${PETSC_ID_TYPE}.bin -temporally_interpolate_bc ${${config}_args})
+      add_test(houston_${lang}_np_${np}_${config} ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${rdycore_${lang}_driver} Houston1km.DirichletBC.adaptive_timestep.yaml -homogeneous_rain_file Houston1km.rain.${PETSC_ID_TYPE}.bin -homogeneous_bc_file Houston1km.bc.${PETSC_ID_TYPE}.bin -temporally_interpolate_bc -adaptive_check_courant 1 ${${config}_args})
+    endforeach()
+  endforeach()
+endforeach()
+
+# houston-harvey test with per-step CFL control (time.adaptive.method: step);
+# fails if any coupling interval's maximum Courant number exceeds the target
+file (COPY
+      ${CMAKE_CURRENT_SOURCE_DIR}/Houston1km.DirichletBC.adaptive_timestep_per_step.yaml
+      DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
+foreach(np 1 2)
+  foreach(config basic ceed)
+    foreach(lang ${supported_languages})
+      add_test(houston_adaptive_per_step_${lang}_np_${np}_${config} ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${rdycore_${lang}_driver} Houston1km.DirichletBC.adaptive_timestep_per_step.yaml -homogeneous_rain_file Houston1km.rain.${PETSC_ID_TYPE}.bin -homogeneous_bc_file Houston1km.bc.${PETSC_ID_TYPE}.bin -temporally_interpolate_bc -adaptive_check_courant 1 ${${config}_args})
     endforeach()
   endforeach()
 endforeach()

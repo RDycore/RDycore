@@ -10,6 +10,7 @@ set(RDYCORE_C_SOURCE_FILES
   rdymms.c
   rdyamr.c
   rdysetup.c
+  rdytsadapt.c
   operator.c
   operator_fluxes_ceed.c
   operator_fluxes_hydro_recon_ceed.c

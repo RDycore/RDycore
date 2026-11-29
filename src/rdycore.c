@@ -206,6 +206,7 @@ PetscErrorCode RDyDestroyVectors(RDy* rdy) {
   if ((*rdy)->u_global) PetscCall(VecDestroy(&((*rdy)->u_global)));
   if ((*rdy)->u_local) PetscCall(VecDestroy(&((*rdy)->u_local)));
   if ((*rdy)->vec_1dof) PetscCall(VecDestroy(&(*rdy)->vec_1dof));
+  if ((*rdy)->cfl.cell_courant_seq) PetscCall(VecDestroy(&(*rdy)->cfl.cell_courant_seq));
   if ((*rdy)->flow_global_vec) PetscCall(VecDestroy(&(*rdy)->flow_global_vec));
   if ((*rdy)->flow_local_vec) PetscCall(VecDestroy(&(*rdy)->flow_local_vec));
   if ((*rdy)->tracer_global_vec) PetscCall(VecDestroy(&(*rdy)->tracer_global_vec));

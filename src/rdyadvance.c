@@ -300,47 +300,25 @@ PetscErrorCode RDyAdvance(RDy rdy) {
   RDyLogDetail(rdy, "Advancing from t = %g to %g...", ConvertTimeFromSeconds(time, rdy->config.time.unit),
                ConvertTimeFromSeconds(next_coupling_time, rdy->config.time.unit));
 
-  // if adaptive time is enabled, try to increase the dt
+  // with interval adaptivity, choose a uniform step size for this coupling
+  // interval from the minimum CFL time step of the previous one
   RDyTimeAdaptiveSection* time_adapt = &rdy->config.time.adaptive;
-  if (time_adapt->enable) {
-    OperatorDiagnostics diagnostics;
-    PetscCall(GetOperatorDiagnostics(rdy->operator, & diagnostics));
+  if (time_adapt->enable && time_adapt->method == TIME_ADAPTIVE_INTERVAL && rdy->cfl.interval_num_steps > 0) {
+    PetscReal dt_old = rdy->dt;
+    PetscReal dt     = time_adapt->max_increase_factor * dt_old;
+    if (rdy->cfl.interval_min_dt < PETSC_MAX_REAL) dt = PetscMin(dt, time_adapt->target_courant_number * rdy->cfl.interval_min_dt);
+    if (rdy->cfl.interval_min_dt_cell < PETSC_MAX_REAL) dt = PetscMin(dt, time_adapt->max_cell_courant_number * rdy->cfl.interval_min_dt_cell);
+    dt = PetscMin(dt, interval);
 
-    // if previous courant number is valid
-    if (diagnostics.updated) {
-      // get current timestep
-      PetscReal dt = rdy->dt;
+    // divide the interval into equal steps no longer than dt, so the last step
+    // is not a short remainder
+    PetscReal n = PetscCeilReal(interval / dt * (1.0 - 1e-12));
+    rdy->dt     = interval / n;
 
-      PetscReal factor = 0.0;
-      if (diagnostics.courant_number.max_courant_num < time_adapt->target_courant_number) {
-        // timestep can be increased, so find the factor by which timestep can be increased
-        factor = PetscMin(time_adapt->target_courant_number / diagnostics.courant_number.max_courant_num, time_adapt->max_increase_factor);
-
-        // increase the timestep
-        dt *= factor;
-
-        // ensure the increase in timestep is less than the coupling timestep
-        if (dt > interval) dt = interval;
-
-      } else {
-        // decrease the timestep
-        factor = time_adapt->target_courant_number / diagnostics.courant_number.max_courant_num;
-
-        // decrease the timestep
-        dt *= factor;
-      }
-
-      // if needed, log the Courant number
-      if (rdy->config.logging.level >= LOG_DEBUG) {
-        const char* units  = TimeUnitAsString(rdy->config.time.unit);
-        PetscReal   dt_old = ConvertTimeFromSeconds(rdy->dt, rdy->config.time.unit);
-        PetscReal   dt_new = ConvertTimeFromSeconds(dt, rdy->config.time.unit);
-        RDyLogDebug(rdy, "Increasing dt from %f [%s] to %f [%s]", dt_old, units, dt_new, units);
-      }
-
-      // update the timestep
-      rdy->dt = dt;
-    }
+    const char* units = TimeUnitAsString(rdy->config.time.unit);
+    RDyLogDebug(rdy, "Changing dt from %g [%s] to %g [%s] (previous interval: max Courant numbers %g (edge), %g (cell))",
+                ConvertTimeFromSeconds(dt_old, rdy->config.time.unit), units, ConvertTimeFromSeconds(rdy->dt, rdy->config.time.unit), units,
+                rdy->cfl.interval_max_courant, rdy->cfl.interval_max_cell_courant);
   }
 
   PetscCall(TSSetMaxTime(rdy->ts, next_coupling_time));
@@ -352,13 +330,18 @@ PetscErrorCode RDyAdvance(RDy rdy) {
   if (rdy->forcing) PetscCall(RDyApplyForcing(rdy, rdy->forcing, time));
 
   PetscCall(ResetOperatorDiagnostics(rdy->operator));
+  PetscCall(RDyResetCFLDiagnostics(rdy));
 
   // advance the solution to the specified time (handling preloading if requested)
   PetscPreLoadBegin(PETSC_FALSE, "RDyAdvance flow solve");
   if (PetscPreLoadingOn) {
+    PetscReal dt = rdy->dt;
     PetscCall(CalibrateSolverTimers(rdy));
     PetscCall(TSSetTime(rdy->ts, time));
     PetscCall(TSSetStepNumber(rdy->ts, step));
+    rdy->dt = dt;
+    PetscCall(TSSetTimeStep(rdy->ts, rdy->dt));
+    PetscCall(RDyResetCFLDiagnostics(rdy));
   } else {
     PetscCall(TSSolve(rdy->ts, rdy->u_global));
   }
@@ -374,10 +357,18 @@ PetscErrorCode RDyAdvance(RDy rdy) {
   }
 
   if (time_adapt->enable) {
-    OperatorDiagnostics diagnostics;
-    PetscCall(GetOperatorDiagnostics(rdy->operator, & diagnostics));
-    if (!diagnostics.updated) {
-      PetscCall(UpdateOperatorDiagnostics(rdy->operator));
+    RDyLogDetail(rdy,
+                 "Adaptive dt: %" PetscInt_FMT " steps (%" PetscInt_FMT " rejected), max Courant numbers %g (edge, limit %g) and %g (cell, limit %g)",
+                 rdy->cfl.interval_num_steps, rdy->cfl.interval_num_rejected, rdy->cfl.interval_max_courant, time_adapt->target_courant_number,
+                 rdy->cfl.interval_max_cell_courant, time_adapt->max_cell_courant_number);
+    if (rdy->cfl.check_courant) {
+      PetscReal f = rdy->cfl.check_courant_factor;
+      PetscCheck(rdy->cfl.interval_max_courant <= f * time_adapt->target_courant_number &&
+                     rdy->cfl.interval_max_cell_courant <= f * time_adapt->max_cell_courant_number,
+                 rdy->comm, PETSC_ERR_NOT_CONVERGED,
+                 "Coupling interval ending at t = %g: max Courant numbers %g (edge) and %g (cell) exceed %g x their limits (%g, %g)",
+                 ConvertTimeFromSeconds(next_coupling_time, rdy->config.time.unit), rdy->cfl.interval_max_courant, rdy->cfl.interval_max_cell_courant,
+                 f, time_adapt->target_courant_number, time_adapt->max_cell_courant_number);
     }
   }
 

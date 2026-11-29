@@ -186,6 +186,8 @@ static PetscErrorCode ApplyInteriorFlux2R(void *context, PetscOperatorFields fie
       PetscReal arear = cells->areas[right_local_cell_id];
 
       PetscReal                 cnum              = amax_vec_int[owned_e] * edge_len / fmin(areal, arear) * dt;
+      AddInteriorEdgeCellCourant(interior_flux_op->diagnostics, edges, edge_id, left_local_cell_id, right_local_cell_id,
+                                 amax_vec_int[owned_e] * edge_len * dt, areal, arear);
       CourantNumberDiagnostics *courant_num_diags = &interior_flux_op->diagnostics->courant_number;
       if (cnum > courant_num_diags->max_courant_num) {
         courant_num_diags->max_courant_num = cnum;
@@ -289,6 +291,8 @@ static PetscErrorCode ApplyInteriorFlux(void *context, PetscOperatorFields field
 
         PetscReal                 cnum              = amax_vec_int[e] * edge_len / fmin(areal, arear) * dt;
         CourantNumberDiagnostics *courant_num_diags = &interior_flux_op->diagnostics->courant_number;
+        AddInteriorEdgeCellCourant(interior_flux_op->diagnostics, edges, edge_id, left_local_cell_id, right_local_cell_id,
+                                   amax_vec_int[e] * edge_len * dt, areal, arear);
         if (cnum > courant_num_diags->max_courant_num) {
           courant_num_diags->max_courant_num = cnum;
           courant_num_diags->global_edge_id  = edges->global_ids[edge_id];
@@ -516,7 +520,6 @@ static PetscErrorCode ApplyBoundaryFlux(void *context, PetscOperatorFields field
   RDyCondition boundary_condition    = boundary_flux_op->boundary_condition;
   Vec          boundary_values       = boundary_flux_op->boundary_values;
   Vec          boundary_fluxes       = boundary_flux_op->boundary_fluxes;
-  Vec          boundary_fluxes_accum = boundary_flux_op->boundary_fluxes_accum;
 
   // get pointers to vector data
   PetscScalar *u_ptr, *f_ptr, *boundary_values_ptr, *boundary_fluxes_ptr;
@@ -593,6 +596,7 @@ static PetscErrorCode ApplyBoundaryFlux(void *context, PetscOperatorFields field
 
       if (!(hl < tiny_h && hr < tiny_h)) {
         PetscReal cnum = data_edge->amax[e] * edge_len / cell_area * dt;
+        AddBoundaryEdgeCellCourant(boundary_flux_op->diagnostics, local_cell_id, data_edge->amax[e] * edge_len * dt, cell_area);
         if (cnum > courant_num_diags->max_courant_num) {
           courant_num_diags->max_courant_num = cnum;
           courant_num_diags->global_edge_id  = edges->global_ids[edge_id];
@@ -613,19 +617,9 @@ static PetscErrorCode ApplyBoundaryFlux(void *context, PetscOperatorFields field
   PetscCall(VecRestoreArray(boundary_values, &boundary_values_ptr));
   PetscCall(VecRestoreArray(boundary_fluxes, &boundary_fluxes_ptr));
 
-  // accumulate boundary fluxes
-  if (0) {
-    printf("dt = %f\n", dt);
-    printf("Before accumulation, boundary_fluxes_accum = \n");
-    VecView(boundary_fluxes_accum, PETSC_VIEWER_STDOUT_WORLD);
-    printf("Before accumulation, boundary_fluxes = \n");
-    VecView(boundary_fluxes, PETSC_VIEWER_STDOUT_WORLD);
-  }
-  PetscCall(VecAXPY(boundary_fluxes_accum, dt, boundary_fluxes));
-  if (0) {
-    printf("After accumulation, boundary_fluxes_accum = \n");
-    VecView(boundary_fluxes_accum, PETSC_VIEWER_STDOUT_WORLD);
-  }
+  // NOTE: boundary fluxes are accumulated over time by the time series monitor
+  // NOTE: (AccumulateBoundaryFluxes), weighted by the length of each accepted
+  // NOTE: step, so that multi-stage and rejected steps are not counted twice.
 
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -1114,6 +1108,7 @@ static PetscErrorCode ApplyInteriorFluxHR(void *context, PetscOperatorFields fie
         // Courant number diagnostic
         PetscReal                 cnum              = amax_vec_int[e] * edge_len / fmin(areal, arear) * dt;
         CourantNumberDiagnostics *courant_num_diags = &op->diagnostics->courant_number;
+        AddInteriorEdgeCellCourant(op->diagnostics, edges, edge_id, l, r, amax_vec_int[e] * edge_len * dt, areal, arear);
         if (cnum > courant_num_diags->max_courant_num) {
           courant_num_diags->max_courant_num = cnum;
           courant_num_diags->global_edge_id  = edges->global_ids[edge_id];
@@ -1309,6 +1304,7 @@ static PetscErrorCode ApplyInteriorFluxAugRoe(void *context, PetscOperatorFields
 
       // Courant number diagnostic
       PetscReal                 cnum              = amax[e] * edge_len / fmin(areal, arear) * dt;
+      AddInteriorEdgeCellCourant(op->diagnostics, edges, edge_id, l, r, amax[e] * edge_len * dt, areal, arear);
       CourantNumberDiagnostics *courant_num_diags = &op->diagnostics->courant_number;
       if (cnum > courant_num_diags->max_courant_num) {
         courant_num_diags->max_courant_num = cnum;

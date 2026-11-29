@@ -136,11 +136,19 @@ typedef struct {
 // time section
 // ------------
 
+// how the adaptive time step is controlled
+typedef enum {
+  TIME_ADAPTIVE_INTERVAL = 0,  // uniform steps within a coupling interval, set from the previous interval's CFL time step
+  TIME_ADAPTIVE_STEP,          // per-step CFL control, rejecting steps that exceed the target Courant number
+} RDyTimeAdaptiveMethod;
+
 typedef struct {
-  PetscBool enable;                 // true = use adaptive time step
-  PetscReal target_courant_number;  // target courant number
-  PetscReal max_increase_factor;    // max allowable increase in timestep
-  PetscReal initial_time_step;      // initial timestep
+  PetscBool             enable;                   // true = use adaptive time step
+  RDyTimeAdaptiveMethod method;                   // interval (default) or step
+  PetscReal             target_courant_number;    // target courant number
+  PetscReal             max_cell_courant_number;  // limit on the per-cell Courant number dt * sum_e amax_e L_e / A (default 0.8)
+  PetscReal             max_increase_factor;      // max allowable increase in timestep
+  PetscReal             initial_time_step;        // initial timestep
 } RDyTimeAdaptiveSection;
 
 // all time parameters

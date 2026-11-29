@@ -40,7 +40,27 @@ typedef struct {
   CourantNumberDiagnostics courant_number;
   /// whether the diagnostics are up to date
   PetscBool updated;
+  /// per-cell Courant numbers dt * sum over owned edges of amax * L / A
+  /// (PETSc backend only; indexed by local cell, NULL if not tracked). Ghost
+  /// cells hold partial sums that DMLocalToGlobal(ADD_VALUES) completes.
+  PetscReal *cell_courant;
 } OperatorDiagnostics;
+
+/// Adds an interior edge's contributions amax * L * dt / A to the per-cell
+/// Courant numbers of its two cells (only on the rank that owns the edge).
+static inline void AddInteriorEdgeCellCourant(OperatorDiagnostics *diags, const RDyEdges *edges, PetscInt edge_id, PetscInt l, PetscInt r,
+                                              PetscReal amax_L_dt, PetscReal area_l, PetscReal area_r) {
+  if (diags->cell_courant && edges->is_owned[edge_id]) {
+    diags->cell_courant[l] += amax_L_dt / area_l;
+    diags->cell_courant[r] += amax_L_dt / area_r;
+  }
+}
+
+/// Adds a boundary edge's contribution amax * L * dt / A to the per-cell
+/// Courant number of its (owned) cell.
+static inline void AddBoundaryEdgeCellCourant(OperatorDiagnostics *diags, PetscInt cell, PetscReal amax_L_dt, PetscReal area) {
+  if (diags->cell_courant) diags->cell_courant[cell] += amax_L_dt / area;
+}
 
 //------------------------------
 // PETSc (CEED-like) "operator"
@@ -132,6 +152,11 @@ typedef struct Operator {
       // CreateOperator in src/operator.c)
       CeedOperator flux, source;
       CeedOperator muscl_interior_flux;  // MUSCL interior sub-op applied separately (MPI-safe)
+
+      // scatters the flux operators' per-side edge Courant numbers to cells
+      // (built by EnableOperatorCellCourantNumbers; NULL if not tracked)
+      CeedOperator cell_courant;
+      CeedVector   cell_courant_vec;
 
       // timestep last set on operators
       PetscReal dt;
@@ -273,6 +298,9 @@ PETSC_INTERN PetscErrorCode RestoreOperatorDomainMaterialProperties(Operator *, 
 PETSC_INTERN PetscErrorCode ResetOperatorDiagnostics(Operator *);
 PETSC_INTERN PetscErrorCode UpdateOperatorDiagnostics(Operator *);
 PETSC_INTERN PetscErrorCode GetOperatorDiagnostics(Operator *, OperatorDiagnostics *);
+PETSC_INTERN PetscErrorCode GetOperatorLocalMaxCourantNumber(Operator *, PetscReal *);
+PETSC_INTERN PetscErrorCode EnableOperatorCellCourantNumbers(Operator *);
+PETSC_INTERN PetscErrorCode ComputeOperatorCellCourantNumbers(Operator *, Vec);
 
 // source output
 PETSC_INTERN PetscErrorCode AddOperatorSourceVariables(Operator *);

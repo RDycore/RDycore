@@ -1,9 +1,13 @@
+#include <ceed/backend.h>
 #include <ceed/ceed.h>
 #include <petscdmceed.h>
 #include <private/rdycoreimpl.h>
 #include <private/rdyoperatorimpl.h>
 #include <private/rdysweimpl.h>
 #include <private/rdytracerimpl.h>
+#include <string.h>
+
+#include "cell_courant_ceed.h"
 
 // CEED uses C99 VLA features for shaping multidimensional
 // arrays, which don't have the same drawbacks as VLA allocations.
@@ -444,6 +448,10 @@ PetscErrorCode DestroyOperator(Operator** op) {
   PetscBool ceed_enabled = CeedEnabled();
 
   if (ceed_enabled) {
+    if ((*op)->ceed.cell_courant) {
+      PetscCallCEED(CeedOperatorDestroy(&((*op)->ceed.cell_courant)));
+      PetscCallCEED(CeedVectorDestroy(&((*op)->ceed.cell_courant_vec)));
+    }
     PetscCallCEED(CeedOperatorDestroy(&((*op)->ceed.flux)));
     PetscCallCEED(CeedOperatorDestroy(&((*op)->ceed.source)));
     PetscCallCEED(CeedVectorDestroy(&((*op)->ceed.u_local)));
@@ -505,6 +513,8 @@ PetscErrorCode DestroyOperator(Operator** op) {
   if ((*op)->src_accum) {
     PetscCall(VecDestroy(&(*op)->src_accum));
   }
+
+  PetscCall(PetscFree((*op)->diagnostics.cell_courant));
 
   PetscFree(*op);
   *op = NULL;
@@ -815,114 +825,223 @@ PetscErrorCode ResetOperatorDiagnostics(Operator* op) {
       .global_edge_id  = -1,
       .global_cell_id  = -1,
   };
+  if (op->diagnostics.cell_courant) PetscCall(PetscArrayzero(op->diagnostics.cell_courant, op->mesh->num_cells));
 
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-// NOTE: the CEED Courant number logic below makes assumptions about the
-// NOTE: structure of our composite operator that are valid for the shallow
-// NOTE: water equations, but we might need to change it to suit more general
-// NOTE: conditions
-
-static PetscErrorCode CeedFindMaxCourantNumberInternalEdges(CeedOperator op_edges, RDyMesh* mesh, CourantNumberDiagnostics* courant_diags) {
+// adds the maximum of the passive "courant_number" output of a non-composite
+// CEED operator (if it has one) into max_courant. The reduction runs in the
+// vector's memory space, so no data are copied off the GPU.
+static PetscErrorCode CeedAccumulateMaxCourantNumber(CeedOperator ceed_op, PetscReal* max_courant) {
   PetscFunctionBegin;
-
-  // fetch the field
-  CeedOperatorField courant_num;
-  PetscCallCEED(CeedOperatorGetFieldByName(op_edges, "courant_number", &courant_num));
-
-  CeedVector courant_num_vec;
-  PetscCallCEED(CeedOperatorFieldGetVector(courant_num, &courant_num_vec));
-
-  CeedScalar(*courant_num_data)[2];  // values to the left/right of an edge
-  PetscCallCEED(CeedVectorGetArrayRead(courant_num_vec, CEED_MEM_HOST, (const CeedScalar**)&courant_num_data));
-
-  for (PetscInt ii = 0; ii < mesh->num_owned_internal_edges; ii++) {
-    CeedScalar local_max           = fmax(courant_num_data[ii][0], courant_num_data[ii][1]);
-    courant_diags->max_courant_num = fmax(courant_diags->max_courant_num, local_max);
+  CeedInt            num_outputs;
+  CeedOperatorField* outputs;
+  PetscCallCEED(CeedOperatorGetFields(ceed_op, NULL, NULL, &num_outputs, &outputs));
+  for (CeedInt i = 0; i < num_outputs; ++i) {
+    const char* name;
+    PetscCallCEED(CeedOperatorFieldGetName(outputs[i], &name));
+    if (strcmp(name, "courant_number")) continue;
+    CeedVector vec;
+    PetscCallCEED(CeedOperatorFieldGetVector(outputs[i], &vec));
+    CeedScalar norm;
+    PetscCallCEED(CeedVectorNorm(vec, CEED_NORM_MAX, &norm));
+    PetscCallCEED(CeedVectorDestroy(&vec));
+    *max_courant = PetscMax(*max_courant, norm);
   }
-  PetscCallCEED(CeedVectorRestoreArrayRead(courant_num_vec, (const CeedScalar**)&courant_num_data));
-
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/// @brief Finds the global maximum Courant number across all internal and boundary edges.
-/// @param [in] op_edges A CeedOperator object for edges
-/// @param [in] num_boundaries Total number of boundaries
-/// @param [in] boundaries A RDyBoundary object
-/// @param [in] comm A MPI_Comm object
-/// @param [out] *max_courant_number Global maximum value of courant number
-/// @return 0 on sucess, or a non-zero error code on failure
-static PetscErrorCode CeedFindMaxCourantNumber(Operator* op, MPI_Comm comm, CourantNumberDiagnostics* courant_diags) {
+/// @brief Finds the local maximum Courant number over the owned interior and
+///        boundary edges of the CEED flux operator (no MPI reduction).
+static PetscErrorCode CeedFindLocalMaxCourantNumber(Operator* op, PetscReal* max_courant) {
   PetscFunctionBegin;
-
-  // For MUSCL, the interior sub-op is stored separately; for 1st-order it is
-  // sub_ops[0] of the composite flux operator.
-  CeedOperator interior_op;
-  if (op->ceed.use_slope_reconstruction) {
-    interior_op = op->ceed.muscl_interior_flux;
-  } else {
-    CeedOperator* sub_ops;
-    PetscCallCEED(CeedOperatorCompositeGetSubList(op->ceed.flux, &sub_ops));
-    interior_op = sub_ops[0];
-  }
-  PetscCall(CeedFindMaxCourantNumberInternalEdges(interior_op, op->mesh, courant_diags));
-
-  // Boundary sub-ops: offset 0 for MUSCL (no interior in composite), 1 for standard.
-  PetscInt boundary_offset = op->ceed.use_slope_reconstruction ? 0 : 1;
-  for (PetscInt b = 0; b < op->num_boundaries; ++b) {
-    RDyBoundary   boundary = op->boundaries[b];
-    CeedOperator* sub_ops;
-    PetscCallCEED(CeedOperatorCompositeGetSubList(op->ceed.flux, &sub_ops));
-    CeedOperator boundary_flux_op = sub_ops[boundary_offset + boundary.index];
-
-    CeedOperatorField courant_num;
-    PetscCallCEED(CeedOperatorGetFieldByName(boundary_flux_op, "courant_number", &courant_num));
-    CeedVector courant_num_vec;
-    PetscCallCEED(CeedOperatorFieldGetVector(courant_num, &courant_num_vec));
-    CeedScalar(*courant_num_data)[1];
-    PetscCallCEED(CeedVectorGetArrayRead(courant_num_vec, CEED_MEM_HOST, (const CeedScalar**)&courant_num_data));
-    for (PetscInt e = 0; e < boundary.num_edges; ++e) {
-      courant_diags->max_courant_num = fmax(courant_diags->max_courant_num, courant_num_data[e][0]);
-    }
-    PetscCallCEED(CeedVectorRestoreArrayRead(courant_num_vec, (const CeedScalar**)&courant_num_data));
-  }
-
+  *max_courant = 0.0;
+  // for MUSCL, the interior sub-operator is stored outside the composite operator
+  if (op->ceed.use_slope_reconstruction) PetscCall(CeedAccumulateMaxCourantNumber(op->ceed.muscl_interior_flux, max_courant));
+  CeedInt       num_sub_ops;
+  CeedOperator* sub_ops;
+  PetscCallCEED(CeedOperatorCompositeGetNumSub(op->ceed.flux, &num_sub_ops));
+  PetscCallCEED(CeedOperatorCompositeGetSubList(op->ceed.flux, &sub_ops));
+  for (CeedInt i = 0; i < num_sub_ops; ++i) PetscCall(CeedAccumulateMaxCourantNumber(sub_ops[i], max_courant));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/// @brief Finds the maximum Courant number for the libCEED and the PETSc version of SWE implementation
-/// @param [inout] rdy An RDy object
-/// @return 0 on success, or a non-zero error code on failure
-static PetscErrorCode UpdateCeedCourantNumberDiagnostics(Operator* op) {
+/// @brief Finds the maximum Courant number of the most recent operator
+///        application over the edges owned by this process (no MPI reduction).
+///        The Courant number of an edge is amax * L / min(A_left, A_right) * dt.
+/// @param [in]  op          the operator
+/// @param [out] max_courant the local maximum Courant number
+PetscErrorCode GetOperatorLocalMaxCourantNumber(Operator* op, PetscReal* max_courant) {
   PetscFunctionBegin;
-
-  MPI_Comm comm;
-  PetscCall(PetscObjectGetComm((PetscObject)op->dm, &comm));
-
-  CourantNumberDiagnostics* courant_num_diags = &op->diagnostics.courant_number;
-
   if (CeedEnabled()) {
-    // we need to extract the maximum courant number from the operator in the
-    // CEED case; in the PETSc case it's already set for this process
-    PetscCall(CeedFindMaxCourantNumber(op, comm, courant_num_diags));
+    PetscCall(CeedFindLocalMaxCourantNumber(op, max_courant));
+  } else {
+    // the PETSc operators update the local maximum in place
+    *max_courant = op->diagnostics.courant_number.max_courant_num;
   }
-
-  // reduce the courant diagnostics across all processes
-  MPI_Allreduce(MPI_IN_PLACE, courant_num_diags, 1, MPI_COURANT_NUMBER_DIAGNOSTICS, MPI_MAX_COURANT_NUMBER, comm);
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/// Ensures that all operator diagnostics are updated. This can result in data
-/// being copied between memory spaces.
+// creates a 1-component restriction from edges to local cells from a flux
+// operator's restriction of the same edges to cell states (num_comp components
+// per cell, offsets cell * num_comp)
+static PetscErrorCode CreateCellRestriction(Ceed ceed, CeedElemRestriction state_rstr, CeedInt num_cells, CeedElemRestriction* cell_rstr) {
+  PetscFunctionBegin;
+  CeedInt num_elem, num_comp;
+  PetscCallCEED(CeedElemRestrictionGetNumElements(state_rstr, &num_elem));
+  PetscCallCEED(CeedElemRestrictionGetNumComponents(state_rstr, &num_comp));
+  const CeedInt* state_offsets;
+  PetscCallCEED(CeedElemRestrictionGetOffsets(state_rstr, CEED_MEM_HOST, &state_offsets));
+  CeedInt* offsets;
+  PetscCall(PetscMalloc1(num_elem, &offsets));
+  for (CeedInt e = 0; e < num_elem; ++e) offsets[e] = state_offsets[e] / num_comp;
+  PetscCallCEED(CeedElemRestrictionRestoreOffsets(state_rstr, &state_offsets));
+  PetscCallCEED(CeedElemRestrictionCreate(ceed, num_elem, 1, 1, 1, num_cells, CEED_MEM_HOST, CEED_COPY_VALUES, offsets, cell_rstr));
+  PetscCall(PetscFree(offsets));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// returns the named field of a CEED operator, or NULL if it has none
+static PetscErrorCode FindCeedOperatorField(CeedOperator ceed_op, const char* field_name, PetscBool output, CeedOperatorField* field) {
+  PetscFunctionBegin;
+  CeedInt            num_fields;
+  CeedOperatorField* fields;
+  if (output) PetscCallCEED(CeedOperatorGetFields(ceed_op, NULL, NULL, &num_fields, &fields));
+  else PetscCallCEED(CeedOperatorGetFields(ceed_op, &num_fields, &fields, NULL, NULL));
+  *field = NULL;
+  for (CeedInt i = 0; i < num_fields; ++i) {
+    const char* name;
+    PetscCallCEED(CeedOperatorFieldGetName(fields[i], &name));
+    if (!strcmp(name, field_name)) *field = fields[i];
+  }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+// adds to the composite cell Courant operator a sub-operator that scatters the
+// "courant_number" output of the given flux sub-operator to its cells
+static PetscErrorCode AddCellCourantSubOperator(Ceed ceed, CeedOperator flux_op, CeedInt num_cells, CeedOperator cell_courant) {
+  PetscFunctionBegin;
+  CeedOperatorField cnum_field, left_field, right_field;
+  PetscCall(FindCeedOperatorField(flux_op, "courant_number", PETSC_TRUE, &cnum_field));
+  if (!cnum_field) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscCall(FindCeedOperatorField(flux_op, "cell_left", PETSC_TRUE, &left_field));
+  PetscCall(FindCeedOperatorField(flux_op, "cell_right", PETSC_TRUE, &right_field));
+  PetscCheck(left_field, PETSC_COMM_SELF, PETSC_ERR_PLIB, "Flux operator has a courant_number output but no cell_left output");
+
+  CeedElemRestriction cnum_rstr, left_rstr, right_rstr = NULL;
+  CeedVector          cnum_vec;
+  CeedInt             num_comp_cnum;
+  PetscCallCEED(CeedOperatorFieldGetElemRestriction(cnum_field, &cnum_rstr));
+  PetscCallCEED(CeedOperatorFieldGetVector(cnum_field, &cnum_vec));
+  PetscCallCEED(CeedElemRestrictionGetNumComponents(cnum_rstr, &num_comp_cnum));
+  PetscCheck(num_comp_cnum == 1 || (num_comp_cnum == 2 && right_field), PETSC_COMM_SELF, PETSC_ERR_PLIB,
+             "Unexpected courant_number layout in flux operator");
+
+  CeedElemRestriction state_rstr;
+  PetscCallCEED(CeedOperatorFieldGetElemRestriction(left_field, &state_rstr));
+  PetscCall(CreateCellRestriction(ceed, state_rstr, num_cells, &left_rstr));
+  PetscCallCEED(CeedElemRestrictionDestroy(&state_rstr));
+  if (num_comp_cnum == 2) {
+    PetscCallCEED(CeedOperatorFieldGetElemRestriction(right_field, &state_rstr));
+    PetscCall(CreateCellRestriction(ceed, state_rstr, num_cells, &right_rstr));
+    PetscCallCEED(CeedElemRestrictionDestroy(&state_rstr));
+  }
+
+  CeedQFunction qf;
+  if (num_comp_cnum == 2) {
+    PetscCallCEED(CeedQFunctionCreateInterior(ceed, 1, CellCourant_Interior, CellCourant_Interior_loc, &qf));
+  } else {
+    PetscCallCEED(CeedQFunctionCreateInterior(ceed, 1, CellCourant_Boundary, CellCourant_Boundary_loc, &qf));
+  }
+  PetscCallCEED(CeedQFunctionAddInput(qf, "courant_number", num_comp_cnum, CEED_EVAL_NONE));
+  PetscCallCEED(CeedQFunctionAddOutput(qf, "cell_left", 1, CEED_EVAL_NONE));
+  if (num_comp_cnum == 2) PetscCallCEED(CeedQFunctionAddOutput(qf, "cell_right", 1, CEED_EVAL_NONE));
+
+  CeedOperator sub_op;
+  PetscCallCEED(CeedOperatorCreate(ceed, qf, NULL, NULL, &sub_op));
+  PetscCallCEED(CeedOperatorSetField(sub_op, "courant_number", cnum_rstr, CEED_BASIS_NONE, cnum_vec));
+  PetscCallCEED(CeedOperatorSetField(sub_op, "cell_left", left_rstr, CEED_BASIS_NONE, CEED_VECTOR_ACTIVE));
+  if (num_comp_cnum == 2) PetscCallCEED(CeedOperatorSetField(sub_op, "cell_right", right_rstr, CEED_BASIS_NONE, CEED_VECTOR_ACTIVE));
+  PetscCallCEED(CeedOperatorCompositeAddSub(cell_courant, sub_op));
+
+  PetscCallCEED(CeedOperatorDestroy(&sub_op));
+  PetscCallCEED(CeedQFunctionDestroy(&qf));
+  PetscCallCEED(CeedElemRestrictionDestroy(&left_rstr));
+  if (right_rstr) PetscCallCEED(CeedElemRestrictionDestroy(&right_rstr));
+  PetscCallCEED(CeedElemRestrictionDestroy(&cnum_rstr));
+  PetscCallCEED(CeedVectorDestroy(&cnum_vec));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/// Enables the computation of per-cell Courant numbers
+/// dt * sum over edges of amax * L / A (see ComputeOperatorCellCourantNumbers).
+/// @param [inout] op the operator
+PetscErrorCode EnableOperatorCellCourantNumbers(Operator* op) {
+  PetscFunctionBegin;
+  PetscInt num_cells = op->mesh->num_cells;
+  if (CeedEnabled()) {
+    if (!op->ceed.cell_courant) {
+      Ceed ceed = CeedContext();
+      PetscCallCEED(CeedOperatorCreateComposite(ceed, &op->ceed.cell_courant));
+      if (op->ceed.use_slope_reconstruction)
+        PetscCall(AddCellCourantSubOperator(ceed, op->ceed.muscl_interior_flux, num_cells, op->ceed.cell_courant));
+      CeedInt       num_sub_ops;
+      CeedOperator* sub_ops;
+      PetscCallCEED(CeedOperatorCompositeGetNumSub(op->ceed.flux, &num_sub_ops));
+      PetscCallCEED(CeedOperatorCompositeGetSubList(op->ceed.flux, &sub_ops));
+      for (CeedInt i = 0; i < num_sub_ops; ++i) PetscCall(AddCellCourantSubOperator(ceed, sub_ops[i], num_cells, op->ceed.cell_courant));
+      PetscCallCEED(CeedVectorCreate(ceed, num_cells, &op->ceed.cell_courant_vec));
+    }
+  } else if (!op->diagnostics.cell_courant) {
+    PetscCall(PetscCalloc1(num_cells, &op->diagnostics.cell_courant));
+  }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/// Computes the per-cell Courant numbers of the most recent operator
+/// application, dt * sum over the cell's edges owned by this process of
+/// amax * L / A, in a local cell vector (one value per local cell, ghost
+/// cells included). DMLocalToGlobal(ADD_VALUES) then completes the sums for
+/// cells on partition boundaries. Requires EnableOperatorCellCourantNumbers.
+/// @param [in]    op         the operator
+/// @param [inout] cell_local a local vector with one component per cell
+PetscErrorCode ComputeOperatorCellCourantNumbers(Operator* op, Vec cell_local) {
+  PetscFunctionBegin;
+  PetscInt n;
+  PetscCall(VecGetLocalSize(cell_local, &n));
+  PetscCheck(n == op->mesh->num_cells, PETSC_COMM_SELF, PETSC_ERR_ARG_SIZ,
+             "Cell Courant vector has %" PetscInt_FMT " entries (expected %" PetscInt_FMT ")", n, op->mesh->num_cells);
+  if (CeedEnabled()) {
+    PetscCheck(op->ceed.cell_courant, PETSC_COMM_SELF, PETSC_ERR_ARG_WRONGSTATE, "Cell Courant numbers were not enabled");
+    PetscMemType mem_type;
+    PetscScalar* ptr;
+    PetscCall(VecGetArrayAndMemType(cell_local, &ptr, &mem_type));
+    PetscCallCEED(CeedVectorSetArray(op->ceed.cell_courant_vec, MemTypeP2C(mem_type), CEED_USE_POINTER, ptr));
+    PetscCallCEED(CeedVectorSetValue(op->ceed.cell_courant_vec, 0.0));
+    PetscCallCEED(CeedOperatorApplyAdd(op->ceed.cell_courant, CEED_VECTOR_NONE, op->ceed.cell_courant_vec, CEED_REQUEST_IMMEDIATE));
+    PetscCallCEED(CeedVectorTakeArray(op->ceed.cell_courant_vec, MemTypeP2C(mem_type), &ptr));
+    PetscCall(VecRestoreArrayAndMemType(cell_local, &ptr));
+  } else {
+    PetscCheck(op->diagnostics.cell_courant, PETSC_COMM_SELF, PETSC_ERR_ARG_WRONGSTATE, "Cell Courant numbers were not enabled");
+    PetscScalar* ptr;
+    PetscCall(VecGetArrayWrite(cell_local, &ptr));
+    PetscCall(PetscArraycpy(ptr, op->diagnostics.cell_courant, n));
+    PetscCall(VecRestoreArrayWrite(cell_local, &ptr));
+  }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/// Ensures that all operator diagnostics are updated (reduced over all
+/// processes).
 /// @param [inout] op the operator for which diagnostics are updated
 PetscErrorCode UpdateOperatorDiagnostics(Operator* op) {
   PetscFunctionBegin;
   if (!op->diagnostics.updated) {
-    // our PETSc operators should update diagnostics in-place, so we only need
-    // to update things for CEED
+    // our PETSc operators update diagnostics in place, so we only need to
+    // extract the local maximum for CEED
     if (CeedEnabled()) {
-      PetscCall(UpdateCeedCourantNumberDiagnostics(op));
+      PetscCall(CeedFindLocalMaxCourantNumber(op, &op->diagnostics.courant_number.max_courant_num));
     }
 
     // reduce courant diagnostics across all processes

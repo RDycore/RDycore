@@ -449,11 +449,18 @@ PetscErrorCode WriteXDMFOutput(TS ts, PetscInt step, PetscReal time, Vec X, void
     PetscBool need_pv_mean   = AnyFieldRequested(output, &rdy->prim_vars_output.avg_fields, rdy->prim_vars_output.skip_first_component);
     PetscBool need_src_mean  = AnyFieldRequested(output, &rdy->src_output.avg_fields, rdy->src_output.skip_first_component);
 
+    // weight each step's values by its actual length (steps vary with
+    // adaptive time stepping and at the end of each coupling interval); the
+    // first call only records the starting time
     if (rdy->last_accumulated_step != step) {
-      if (need_soln_mean) PetscCall(AccumulateOutputVar(&rdy->soln_output, rdy->dt));
-      if (need_pv_mean) PetscCall(AccumulateOutputVar(&rdy->prim_vars_output, rdy->dt));
-      if (need_src_mean) PetscCall(AccumulateOutputVar(&rdy->src_output, rdy->dt));
+      if (rdy->last_accumulated_step >= 0) {
+        PetscReal dt = time - rdy->last_accumulated_time;
+        if (need_soln_mean) PetscCall(AccumulateOutputVar(&rdy->soln_output, dt));
+        if (need_pv_mean) PetscCall(AccumulateOutputVar(&rdy->prim_vars_output, dt));
+        if (need_src_mean) PetscCall(AccumulateOutputVar(&rdy->src_output, dt));
+      }
       rdy->last_accumulated_step = step;
+      rdy->last_accumulated_time = time;
     }
 
     // check if it is time to output based on temporal interval
@@ -472,6 +479,12 @@ PetscErrorCode WriteXDMFOutput(TS ts, PetscInt step, PetscReal time, Vec X, void
 
     // write output
     if (write_output) {
+      // a window of zero length (output of the initial state) has the
+      // instantaneous values as its mean
+      if (need_soln_mean && rdy->soln_output.accumulated_time == 0.0) PetscCall(AccumulateOutputVar(&rdy->soln_output, 1.0));
+      if (need_pv_mean && rdy->prim_vars_output.accumulated_time == 0.0) PetscCall(AccumulateOutputVar(&rdy->prim_vars_output, 1.0));
+      if (need_src_mean && rdy->src_output.accumulated_time == 0.0) PetscCall(AccumulateOutputVar(&rdy->src_output, 1.0));
+
       // compute time-averaged fields
       if (need_soln_mean) PetscCall(ComputeMean(&rdy->soln_output, rdy->comm));
       if (need_pv_mean) PetscCall(ComputeMean(&rdy->prim_vars_output, rdy->comm));

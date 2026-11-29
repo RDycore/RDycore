@@ -248,6 +248,8 @@ static PetscErrorCode ApplyTracerInteriorFlux(void* context, PetscOperatorFields
 
         PetscReal                 cnum              = amax_vec_int[e] * edge_len / fmin(areal, arear) * dt;
         CourantNumberDiagnostics* courant_num_diags = &interior_flux_op->diagnostics->courant_number;
+        AddInteriorEdgeCellCourant(interior_flux_op->diagnostics, edges, edge_id, left_local_cell_id, right_local_cell_id,
+                                   amax_vec_int[e] * edge_len * dt, areal, arear);
         if (cnum > courant_num_diags->max_courant_num) {
           courant_num_diags->max_courant_num = cnum;
           courant_num_diags->global_edge_id  = edges->global_ids[e];
@@ -561,6 +563,7 @@ static PetscErrorCode ApplyTracerBoundaryFlux(void* context, PetscOperatorFields
 
       if (!(hl < tiny_h && hr < tiny_h)) {
         PetscReal cnum = data_edge->amax[e] * edge_len / cell_area * dt;
+        AddBoundaryEdgeCellCourant(boundary_flux_op->diagnostics, local_cell_id, data_edge->amax[e] * edge_len * dt, cell_area);
         if (cnum > courant_num_diags->max_courant_num) {
           courant_num_diags->max_courant_num = cnum;
           courant_num_diags->global_edge_id  = edges->global_ids[e];
@@ -1005,6 +1008,7 @@ static PetscErrorCode ApplyTracerInteriorFluxHR(void* context, PetscOperatorFiel
         // Courant number diagnostic
         PetscReal                 cnum              = amax_vec_int[e] * edge_len / fmin(areal, arear) * dt;
         CourantNumberDiagnostics* courant_num_diags = &op->diagnostics->courant_number;
+        AddInteriorEdgeCellCourant(op->diagnostics, edges, edge_id, l, r, amax_vec_int[e] * edge_len * dt, areal, arear);
         if (cnum > courant_num_diags->max_courant_num) {
           courant_num_diags->max_courant_num = cnum;
           courant_num_diags->global_edge_id  = edges->global_ids[e];

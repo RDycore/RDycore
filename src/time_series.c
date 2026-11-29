@@ -67,6 +67,7 @@ static PetscErrorCode InitBoundaryFluxes(RDy rdy) {
 
   rdy->time_series_data.boundary_fluxes.last_step        = -1;
   rdy->time_series_data.boundary_fluxes.accumulated_time = 0.0;
+  rdy->time_series_data.boundary_fluxes.last_accumulated_step = -1;
 
   // allocate per-boundary flux offsets
   PetscCall(PetscCalloc1(rdy->num_boundaries + 1, &(rdy->time_series_data.boundary_fluxes.offsets)));
@@ -461,10 +462,21 @@ static PetscErrorCode PrintCeedVector(CeedVector vec) {
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-PetscErrorCode AccumulateBoundaryFluxes(RDy rdy) {
+// Accumulates the boundary fluxes of the step that ended at the given time,
+// weighted by the step's actual length. The fluxes are those of the last RHS
+// evaluation (the start of the step for forward Euler). Repeated calls for the
+// same step (TSSolve monitors its initial state) are ignored, and the first
+// call only records the starting time.
+static PetscErrorCode AccumulateBoundaryFluxes(RDy rdy, PetscInt step, PetscReal time) {
   PetscFunctionBegin;
 
-  PetscReal dt = rdy->dt;
+  if (step == rdy->time_series_data.boundary_fluxes.last_accumulated_step) PetscFunctionReturn(PETSC_SUCCESS);
+  PetscBool first                                             = (rdy->time_series_data.boundary_fluxes.last_accumulated_step < 0);
+  PetscReal dt                                                = time - rdy->time_series_data.boundary_fluxes.last_accumulated_time;
+  rdy->time_series_data.boundary_fluxes.last_accumulated_step = step;
+  rdy->time_series_data.boundary_fluxes.last_accumulated_time = time;
+  if (first) PetscFunctionReturn(PETSC_SUCCESS);
+
   rdy->time_series_data.boundary_fluxes.accumulated_time += dt;
 
   if (CeedEnabled()) {
@@ -497,7 +509,10 @@ PetscErrorCode AccumulateBoundaryFluxes(RDy rdy) {
       }
     }
   } else {
-    // For PETSc, the ApplyBoundaryFlux does the accumulation internally, so we don't need to do anything here.
+    Operator* op = rdy->operator;
+    for (PetscInt b = 0; b < rdy->num_boundaries; ++b) {
+      PetscCall(VecAXPY(op->petsc.boundary_fluxes_accum[b], dt, op->petsc.boundary_fluxes[b]));
+    }
   }
 
   PetscFunctionReturn(PETSC_SUCCESS);
@@ -543,10 +558,9 @@ PetscErrorCode WriteTimeSeries(TS ts, PetscInt step, PetscReal time, Vec X, void
   }
 
   // boundary fluxes
-  PetscCall(AccumulateBoundaryFluxes(rdy));
-
   int boundary_flux_interval = rdy->config.output.time_series.boundary_fluxes;
-  if ((step % boundary_flux_interval == 0) && (step > rdy->time_series_data.boundary_fluxes.last_step)) {
+  if (boundary_flux_interval > 0) PetscCall(AccumulateBoundaryFluxes(rdy, step, time));
+  if ((boundary_flux_interval > 0) && (step % boundary_flux_interval == 0) && (step > rdy->time_series_data.boundary_fluxes.last_step)) {
     for (PetscInt b = 0; b < rdy->num_boundaries; ++b) {
       RDyBoundary *boundary = &rdy->boundaries[b];
 

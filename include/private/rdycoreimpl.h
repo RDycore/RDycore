@@ -50,6 +50,10 @@ typedef struct {
 
     // accumulated time for computing fluxes averaged over output intervals
     PetscReal accumulated_time;
+
+    // step and time [s] at which boundary fluxes were last accumulated
+    PetscInt  last_accumulated_step;
+    PetscReal last_accumulated_time;
   } boundary_fluxes;
 
   // observations recorded at specific sites
@@ -142,7 +146,8 @@ struct _p_RDy {
   SectionFieldSpec soln_fields;
   PetscBool        refine;
 
-  PetscInt last_accumulated_step;  // last step for variables were accumulated for time-averaged output
+  PetscInt  last_accumulated_step;  // last step for variables were accumulated for time-averaged output
+  PetscReal last_accumulated_time;  // time [s] at which variables were last accumulated for time-averaged output
 
   // Output variables: bundle field specs, vectors, and accumulated time for
   // solution, primitive variables, and sources.  The vecs are non-owning
@@ -207,8 +212,30 @@ struct _p_RDy {
   // Solver and solution data
   //--------------------------
 
-  // fixed time step size (if specified)
+  // fixed time step size (if specified); with adaptive time stepping, the
+  // step size proposed for the next step [seconds]
   PetscReal dt;
+
+  // CFL time step tracking for adaptive time stepping. Two Courant numbers
+  // are tracked: the edge Courant number amax * L * dt / min(A_L, A_R) (limit
+  // time.adaptive.target_courant_number) and the per-cell Courant number
+  // dt * sum_e amax_e * L_e / A (limit time.adaptive.max_cell_courant_number).
+  // Each has a CFL time step dt / Courant (the step at which it is 1), which
+  // does not depend on the step size. All times are in seconds.
+  struct {
+    PetscBool track;                      // compute the CFL time step in every RHS evaluation?
+    PetscReal step_local_min_dt;          // local min edge CFL time step over the RHS evaluations of the current step
+    PetscReal interval_min_dt;            // global min edge CFL time step over accepted steps of the coupling interval
+    PetscReal interval_max_courant;       // global max edge Courant number over accepted steps of the coupling interval
+    PetscReal step_local_min_dt_cell;     // local min per-cell CFL time step over the RHS evaluations of the current step
+    PetscReal interval_min_dt_cell;       // global min per-cell CFL time step over accepted steps of the coupling interval
+    PetscReal interval_max_cell_courant;  // global max per-cell Courant number over accepted steps of the coupling interval
+    Vec       cell_courant_seq;           // sequential view of the owned part of the global per-cell Courant vector
+    PetscInt  interval_num_steps;         // accepted steps in the coupling interval
+    PetscInt  interval_num_rejected;      // rejected steps in the coupling interval
+    PetscBool check_courant;              // fail if the interval max Courant number exceeds check_courant_factor x target?
+    PetscReal check_courant_factor;       // set with -adaptive_check_courant <factor> (used by regression tests)
+  } cfl;
 
   // time₋stepping solver
   TS ts;
@@ -263,6 +290,12 @@ PETSC_INTERN PetscErrorCode DetermineOutputFile(RDy, PetscInt, PetscReal, const 
 PETSC_INTERN PetscErrorCode WriteXDMFOutput(TS, PetscInt, PetscReal, Vec, void*);
 
 // checkpoint/restart functions
+// CFL-based time step adaptivity
+#define TSADAPTRDYCFL "rdycfl"
+PETSC_INTERN PetscErrorCode RDyTSAdaptCFLRegister(void);
+PETSC_INTERN PetscErrorCode RDyTSAdaptCFLSetControl(TSAdapt, PetscBool);
+PETSC_INTERN PetscErrorCode RDyResetCFLDiagnostics(RDy);
+
 PETSC_INTERN PetscErrorCode InitCheckpoints(RDy);
 PETSC_INTERN PetscErrorCode ReadCheckpointFile(RDy, const char*);
 

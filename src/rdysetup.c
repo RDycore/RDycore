@@ -123,6 +123,16 @@ PetscErrorCode OverrideParameters(RDy rdy) {
   PetscOptionsBegin(rdy->comm, NULL, "RDycore options", "");
   {
     PetscCall(PetscOptionsReal("-dt", "time step size (seconds)", "", rdy->dt, &rdy->dt, NULL));
+    PetscCall(PetscOptionsReal("-max_cell_courant_number", "with adaptive dt, limit on the per-cell Courant number dt * sum_e amax_e L_e / A", "",
+                               rdy->config.time.adaptive.max_cell_courant_number, &rdy->config.time.adaptive.max_cell_courant_number, NULL));
+    if (rdy->config.time.adaptive.enable) {
+      PetscCheck(rdy->config.time.adaptive.max_cell_courant_number > 0.0 && rdy->config.time.adaptive.max_cell_courant_number <= 1.0, rdy->comm,
+                 PETSC_ERR_USER, "max_cell_courant_number must be in (0, 1]");
+    }
+    rdy->cfl.check_courant_factor = 1.0;
+    PetscCall(PetscOptionsReal("-adaptive_check_courant",
+                               "with adaptive dt, fail if a coupling interval's max Courant number exceeds this factor x target", "",
+                               rdy->cfl.check_courant_factor, &rdy->cfl.check_courant_factor, &rdy->cfl.check_courant));
     PetscCall(PetscOptionsString("-ceed", "Ceed resource (/cpu/self, /gpu/cuda, /gpu/hip, ...)", "", ceed_resource, ceed_resource,
                                  sizeof ceed_resource, NULL));
     PetscCall(PetscOptionsString("-restart", "restart from the given checkpoint file", "", rdy->config.restart.file, rdy->config.restart.file,
@@ -1198,6 +1208,32 @@ static PetscErrorCode OperatorRHSFunction(TS ts, PetscReal t, Vec U, Vec F, void
     PetscCall(PetscViewerDestroy(&viewer));
   }
 
+  // record the CFL time step (dt / Courant) of this evaluation for adaptive
+  // time stepping (local minimum; reduced by the TSAdapt once per step)
+  if (rdy->cfl.track) {
+    PetscReal max_courant;
+    PetscCall(GetOperatorLocalMaxCourantNumber(op, &max_courant));
+    if (max_courant > 0.0) rdy->cfl.step_local_min_dt = PetscMin(rdy->cfl.step_local_min_dt, dt / max_courant);
+
+    // per-cell Courant numbers: each rank sums the edges it owns into a local
+    // cell vector, and the local-to-global addition completes the sums for
+    // cells on partition boundaries
+    Vec cell_local, cell_global;
+    PetscCall(DMGetLocalVector(rdy->dm_1dof, &cell_local));
+    PetscCall(ComputeOperatorCellCourantNumbers(op, cell_local));
+    PetscCall(DMGetGlobalVector(rdy->dm_1dof, &cell_global));
+    PetscCall(VecZeroEntries(cell_global));
+    PetscCall(DMLocalToGlobal(rdy->dm_1dof, cell_local, ADD_VALUES, cell_global));
+    PetscCall(DMRestoreLocalVector(rdy->dm_1dof, &cell_local));
+    if (!rdy->cfl.cell_courant_seq) PetscCall(VecCreateLocalVector(cell_global, &rdy->cfl.cell_courant_seq));
+    PetscReal max_cell_courant;
+    PetscCall(VecGetLocalVectorRead(cell_global, rdy->cfl.cell_courant_seq));
+    PetscCall(VecNorm(rdy->cfl.cell_courant_seq, NORM_INFINITY, &max_cell_courant));  // local (no reduction)
+    PetscCall(VecRestoreLocalVectorRead(cell_global, rdy->cfl.cell_courant_seq));
+    PetscCall(DMRestoreGlobalVector(rdy->dm_1dof, &cell_global));
+    if (max_cell_courant > 0.0) rdy->cfl.step_local_min_dt_cell = PetscMin(rdy->cfl.step_local_min_dt_cell, dt / max_cell_courant);
+  }
+
   // if debug-level logging is enabled, find the latest global maximum Courant number
   // and log it.
   if (rdy->config.logging.level >= LOG_DEBUG) {
@@ -1227,9 +1263,17 @@ PetscErrorCode InitSolver(RDy rdy) {
   // set up a TS solver
   PetscCall(TSCreate(rdy->comm, &rdy->ts));
   PetscCall(TSSetProblemType(rdy->ts, TS_NONLINEAR));
+  RDyTimeAdaptiveSection* time_adapt   = &rdy->config.time.adaptive;
+  PetscBool               step_control = (time_adapt->enable && time_adapt->method == TIME_ADAPTIVE_STEP) ? PETSC_TRUE : PETSC_FALSE;
   switch (rdy->config.numerics.temporal) {
     case TEMPORAL_EULER:
-      PetscCall(TSSetType(rdy->ts, TSEULER));
+      if (step_control) {
+        // TSEULER cannot retry a rejected step, so use the equivalent 1-stage RK method
+        PetscCall(TSSetType(rdy->ts, TSRK));
+        PetscCall(TSRKSetType(rdy->ts, TSRK1FE));
+      } else {
+        PetscCall(TSSetType(rdy->ts, TSEULER));
+      }
       break;
     case TEMPORAL_RK4:
       PetscCall(TSSetType(rdy->ts, TSRK));
@@ -1254,6 +1298,22 @@ PetscErrorCode InitSolver(RDy rdy) {
   PetscCall(TSSetSolution(rdy->ts, rdy->u_global));
   PetscCall(TSSetTime(rdy->ts, 0.0));
   PetscCall(TSSetTimeStep(rdy->ts, rdy->dt));
+
+  // with adaptive time stepping, the CFL time step is computed in every RHS
+  // evaluation and the "rdycfl" TSAdapt either controls the step size
+  // (method: step) or records CFL diagnostics for RDyAdvance (method: interval)
+  rdy->cfl.track = time_adapt->enable;
+  PetscCall(RDyResetCFLDiagnostics(rdy));
+  if (rdy->cfl.cell_courant_seq) PetscCall(VecDestroy(&rdy->cfl.cell_courant_seq));  // the mesh may have changed (AMR)
+  if (time_adapt->enable) {
+    PetscCall(EnableOperatorCellCourantNumbers(rdy->operator));
+    TSAdapt adapt;
+    PetscCall(RDyTSAdaptCFLRegister());
+    PetscCall(TSGetAdapt(rdy->ts, &adapt));
+    PetscCall(TSAdaptSetType(adapt, TSADAPTRDYCFL));
+    PetscCall(RDyTSAdaptCFLSetControl(adapt, step_control));
+    if (step_control) PetscCall(TSSetMaxStepRejections(rdy->ts, 100));
+  }
 
   // apply any solver-related options supplied on the command line
   PetscCall(TSSetFromOptions(rdy->ts));

@@ -171,9 +171,16 @@ static const cyaml_strval_t enable_units[] = {
     {"false", PETSC_FALSE},
 };
 
+static const cyaml_strval_t adaptive_methods[] = {
+    {"interval", TIME_ADAPTIVE_INTERVAL},
+    {"step",     TIME_ADAPTIVE_STEP    },
+};
+
 static const cyaml_schema_field_t adaptive_fields_schema[] = {
     CYAML_FIELD_ENUM("enable", CYAML_FLAG_DEFAULT, RDyTimeAdaptiveSection, enable, enable_units, CYAML_ARRAY_LEN(enable_units)),
+    CYAML_FIELD_ENUM("method", CYAML_FLAG_OPTIONAL, RDyTimeAdaptiveSection, method, adaptive_methods, CYAML_ARRAY_LEN(adaptive_methods)),
     CYAML_FIELD_FLOAT("target_courant_number", CYAML_FLAG_DEFAULT, RDyTimeAdaptiveSection, target_courant_number),
+    CYAML_FIELD_FLOAT("max_cell_courant_number", CYAML_FLAG_OPTIONAL, RDyTimeAdaptiveSection, max_cell_courant_number),
     CYAML_FIELD_FLOAT("max_increase_factor", CYAML_FLAG_DEFAULT, RDyTimeAdaptiveSection, max_increase_factor),
     CYAML_FIELD_FLOAT("initial_time_step", CYAML_FLAG_DEFAULT, RDyTimeAdaptiveSection, initial_time_step),
     CYAML_FIELD_END
@@ -1014,7 +1021,10 @@ static PetscErrorCode ValidateConfig(MPI_Comm comm, RDyConfig* config, PetscBool
                "time.adaptive.target_courant_number must be greater than 0.0");
     PetscCheck(config->time.adaptive.target_courant_number < 1.0, comm, PETSC_ERR_USER, "time.adaptive.target_courant_number must be less than 1.0");
     PetscCheck(config->time.adaptive.max_increase_factor > 1.0, comm, PETSC_ERR_USER, "time.adaptive.max_increase_factor must be greater than 1.0");
+    if (config->time.adaptive.max_cell_courant_number == 0.0) config->time.adaptive.max_cell_courant_number = 0.8;  // default
     PetscCheck(config->time.adaptive.initial_time_step > 0.0, comm, PETSC_ERR_USER, "time.adaptive.initial_time_step must be greater than 0.0");
+    PetscCheck(config->numerics.temporal == TEMPORAL_EULER || config->numerics.temporal == TEMPORAL_RK4, comm, PETSC_ERR_USER,
+               "time.adaptive requires an explicit temporal scheme (euler or rk4)");
 
     // ensure that max_step and time_step is not specified
     PetscCheck(config->time.stop_n == INVALID_INT, comm, PETSC_ERR_USER, "max_step cannot be specified with adaptive time step enabled");

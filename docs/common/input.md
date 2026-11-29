@@ -791,15 +791,52 @@ time:
   unit              : hours
   adaptive:
     enable                 : true     # false or true. The values below are only used if is enable=true
-    target_courant_number  : 0.6      # a target courant number
-    max_increase_factor    : 2        # At max, the dt can be doubled to meet the target Courant number
+    method                 : step     # step (per-step CFL control) or interval (default)
+    target_courant_number  : 0.9      # limit on the edge Courant number
+    max_cell_courant_number: 0.8      # limit on the per-cell Courant number (optional, default 0.8)
+    max_increase_factor    : 2        # At max, the dt can be doubled from one step to the next
     initial_time_step      : 0.00001  # initial timestep
 ```
 
-The time step is increased/decreased used by `TS` at the coupling internal. The global
-Courant number during the last step of a `TSSolve` is used to either increase or
-decrease the time step for the next `TSSolve` to match the target Courant number
-(`target_cournant_number`). When time step adaptive is enabled (via `enable: true`),
-the `max_step` and `time_step` entried within the `time` block cannot be specified.
-Instead, one need to specify an initial time step (`initial_time_step`) in the `adaptive`
-sub-block.
+Two Courant numbers limit the time step $\Delta t$:
+
+* the edge Courant number $a_{max} L \Delta t / \min(A_L, A_R)$, limited by
+  `target_courant_number`, where $a_{max}$ is the edge's maximum wave speed, $L$ its
+  length, and $A_L$, $A_R$ the areas of the cells on either side;
+* the per-cell Courant number $\Delta t \sum_e a_{max,e} L_e / A$, summed over the edges of
+  a cell of area $A$, limited by `max_cell_courant_number` (default 0.8). It can also be set
+  on the command line with `-max_cell_courant_number <value>`, which overrides the YAML
+  value, and must lie in (0, 1].
+
+A cell's forward Euler update adds the fluxes of all its edges, so the per-cell Courant
+number is the one that governs stability: keeping it at or below 1 keeps water heights
+non-negative. It is up to three times the edge Courant number on triangles. Both are
+maxima over all edges or cells and over the right-hand-side evaluations of a step. The
+allowed step is the smaller of `target_courant_number` and `max_cell_courant_number` times
+the corresponding CFL time step (the step size at which that Courant number is 1).
+
+Two methods are available:
+
+* `step`: the time step is chosen every step. A step longer than the allowed step is
+  rejected and repeated with a shorter one, and the next step is `safety` times the allowed
+  step, limited to `max_increase_factor` times the previous step. The safety factor is 0.95
+  by default (`-ts_adapt_safety`). Forward Euler is run as the equivalent one-stage
+  Runge-Kutta method (`TSRK` `1fe`), which can repeat a rejected step. Neither Courant
+  number exceeds its limit.
+* `interval`: the time step is chosen once per coupling interval, from the smallest CFL
+  time steps of the previous interval, and the interval is divided into equal steps. The
+  time step cannot react to a speed-up within an interval, so the Courant numbers can
+  exceed their limits; the first interval runs at `initial_time_step`. Prefer `step` for
+  rapidly changing flows.
+
+The coupling interval is always ended exactly, by shortening the last step if needed.
+Rainfall and boundary conditions are held fixed within a coupling interval as for fixed
+time steps, and time-averaged output and boundary flux time series are weighted by the
+length of each step. A run stops with an error if the solution becomes non-finite. With
+`-adaptive_check_courant <factor>`, a run stops with an error if a coupling interval's
+maximum edge or per-cell Courant number exceeds `factor` times its limit.
+
+When time step adaptive is enabled (via `enable: true`), the `max_step` and `time_step`
+entries within the `time` block cannot be specified. Instead, one need to specify an
+initial time step (`initial_time_step`) in the `adaptive` sub-block. Adaptive time
+stepping requires an explicit temporal scheme (`euler` or `rk4`).
