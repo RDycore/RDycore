@@ -801,7 +801,12 @@ static PetscErrorCode ApplySourceSemiImplicit(void *context, PetscOperatorFields
 
         PetscReal velocity = PetscSqrtReal(Square(u) + Square(v));
         PetscReal tb       = Cd * velocity / h;
-        PetscReal factor   = tb / (1.0 + dt * tb);
+        // EXPERIMENTAL (off unless RDY_FRICTION_REG is set, PETSc backend only, no analytic Jacobian):
+        // use the desingularized velocity for both factors of u|u|, so friction vanishes as h -> 0
+        static int friction_reg = -1;
+        if (friction_reg < 0) friction_reg = getenv("RDY_FRICTION_REG") ? 1 : 0;
+        if (source_op->desingularize && friction_reg) tb *= Square(h) / (Square(h) + Square(source_op->h_anuga_regular));
+        PetscReal factor = tb / (1.0 + dt * tb);
 
         tbx = (hu + dt * Fsum_x - dt * bedx) * factor;
         tby = (hv + dt * Fsum_y - dt * bedy) * factor;

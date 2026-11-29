@@ -251,6 +251,38 @@ static void ComputeSWEAugmentedRoeFluxPointwise(const PetscReal gravity, const P
   flux_r[0] = flux_l[0];
   flux_r[1] = hr * ur * unr + 0.5 * gravity * hr * hr * cn - dp[1];
   flux_r[2] = hr * vr * unr + 0.5 * gravity * hr * hr * sn - dp[2];
+
+  // EXPERIMENTAL (off unless RDY_WALL_BAND is set, PETSc backend only, no analytic Jacobian): a dry
+  // side whose bed lies above the wet side's surface acts as a reflecting wall for the wet side (mass
+  // flux 0, normal momentum flux g h^2/2 + h u_n (u_n -/+ c) from Roe against the mirror state, nothing
+  // into the dry cell), blended in over a gap of RDY_WALL_BAND wet depths below the brim
+  static PetscReal wall_band = -1.0;
+  if (wall_band < 0.0) {
+    const char *ev = getenv("RDY_WALL_BAND");
+    wall_band      = ev ? atof(ev) : 0.0;
+  }
+  if (wall_band > 0.0 && (hl == 0.0) != (hr == 0.0)) {
+    const PetscInt  left_dry = (hl == 0.0);
+    const PetscReal hw = left_dry ? hr : hl, zw = left_dry ? zr : zl, zd = left_dry ? zl : zr, unw = left_dry ? unr : unl;
+    const PetscReal gap = zd - (zw + hw);
+    if (gap > 0.0) {
+      const PetscReal omega = AugmentedRoeSmoothstep(gap / (wall_band * hw));
+      const PetscReal c     = PetscSqrtReal(gravity * hw);
+      const PetscReal P     = 0.5 * gravity * hw * hw + hw * unw * (left_dry ? (unw - c) : (unw + c));
+      PetscReal       wl[3] = {0.0, 0.0, 0.0}, wr[3] = {0.0, 0.0, 0.0};
+      if (left_dry) {
+        wr[1] = P * cn;
+        wr[2] = P * sn;
+      } else {
+        wl[1] = P * cn;
+        wl[2] = P * sn;
+      }
+      for (PetscInt j = 0; j < 3; j++) {
+        flux_l[j] = omega * wl[j] + (1.0 - omega) * flux_l[j];
+        flux_r[j] = omega * wr[j] + (1.0 - omega) * flux_r[j];
+      }
+    }
+  }
 }
 
 /// Wetness weight of the blended flux (see SWEAugmentedRoeWetness in the CEED twin): 0 at or
