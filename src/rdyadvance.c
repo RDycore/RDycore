@@ -358,11 +358,31 @@ PetscErrorCode RDyAdvance(RDy rdy) {
 
   PetscCall(RDyFlushTimeStepHistory(rdy));
 
+  // the CFL adaptor checks the solution for NaN/Inf only every
+  // nonfinite_check_interval steps, so check it at the end of every interval
+  if (rdy->cfl.track && rdy->cfl.nonfinite_check_interval > 1) {
+    PetscReal u_max;
+    PetscCall(VecNorm(rdy->u_global, NORM_INFINITY, &u_max));
+    PetscCheck(!PetscIsInfOrNanReal(u_max), rdy->comm, PETSC_ERR_FP,
+               "Non-finite solution in the coupling interval ending at t = %g; the time step is too large (lower "
+               "time.adaptive.max_cell_courant_number or time_step)",
+               ConvertTimeFromSeconds(next_coupling_time, rdy->config.time.unit));
+  }
+
   if (time_adapt->enable) {
-    RDyLogDetail(rdy,
-                 "Adaptive dt: %" PetscInt_FMT " steps (%" PetscInt_FMT " rejected), max Courant numbers %g (edge, limit %g) and %g (cell, limit %g)",
-                 rdy->cfl.interval_num_steps, rdy->cfl.interval_num_rejected, rdy->cfl.interval_max_courant, time_adapt->target_courant_number,
-                 rdy->cfl.interval_max_cell_courant, time_adapt->max_cell_courant_number);
+    if (rdy->cfl.track_edge) {
+      RDyLogDetail(
+          rdy, "Adaptive dt: %" PetscInt_FMT " steps (%" PetscInt_FMT " rejected), max Courant numbers %g (edge, limit %g) and %g (cell, limit %g)",
+          rdy->cfl.interval_num_steps, rdy->cfl.interval_num_rejected, rdy->cfl.interval_max_courant, time_adapt->target_courant_number,
+          rdy->cfl.interval_max_cell_courant, time_adapt->max_cell_courant_number);
+    } else {
+      RDyLogDetail(rdy,
+                   "Adaptive dt: %" PetscInt_FMT " steps (%" PetscInt_FMT
+                   " rejected), max Courant number %g (cell, limit %g); the edge limit %g "
+                   "cannot bind and is not computed",
+                   rdy->cfl.interval_num_steps, rdy->cfl.interval_num_rejected, rdy->cfl.interval_max_cell_courant,
+                   time_adapt->max_cell_courant_number, time_adapt->target_courant_number);
+    }
     if (rdy->cfl.check_courant) {
       PetscReal f = rdy->cfl.check_courant_factor;
       PetscCheck(rdy->cfl.interval_max_courant <= f * time_adapt->target_courant_number &&

@@ -132,6 +132,11 @@ PetscErrorCode OverrideParameters(RDy rdy) {
     rdy->cfl.write_history = rdy->config.output.time_series.time_steps;
     PetscCall(PetscOptionsBool("-time_step_history", "write the time step history (one line per step attempt) to <output>/<prefix>-time_steps.dat",
                                "", rdy->cfl.write_history, &rdy->cfl.write_history, NULL));
+    rdy->cfl.nonfinite_check_interval = 100;
+    PetscCall(PetscOptionsInt("-nonfinite_check_interval",
+                              "with adaptive dt or a time step history, check the solution for NaN/Inf every this many steps (1: every step)", "",
+                              rdy->cfl.nonfinite_check_interval, &rdy->cfl.nonfinite_check_interval, NULL));
+    PetscCheck(rdy->cfl.nonfinite_check_interval >= 1, rdy->comm, PETSC_ERR_USER, "-nonfinite_check_interval must be >= 1");
     rdy->cfl.check_courant_factor = 1.0;
     PetscCall(PetscOptionsReal("-adaptive_check_courant",
                                "with adaptive dt, fail if a coupling interval's max Courant number exceeds this factor x target", "",
@@ -1214,19 +1219,22 @@ static PetscErrorCode OperatorRHSFunction(TS ts, PetscReal t, Vec U, Vec F, void
   // record the CFL time step (dt / Courant) of this evaluation for adaptive
   // time stepping (local minimum; reduced by the TSAdapt once per step)
   if (rdy->cfl.track) {
-    PetscReal max_courant;
-    PetscCall(GetOperatorLocalMaxCourantNumber(op, &max_courant));
-    if (max_courant > 0.0) rdy->cfl.step_local_min_dt = PetscMin(rdy->cfl.step_local_min_dt, dt / max_courant);
-
     // per-cell Courant numbers: each rank sums the edges it owns into a local
     // cell vector, and the local-to-global addition completes the sums for
-    // cells on partition boundaries
+    // cells on partition boundaries. The edge maximum (if needed) is reduced
+    // while that communication is in flight.
     Vec cell_local, cell_global;
     PetscCall(DMGetLocalVector(rdy->dm_1dof, &cell_local));
     PetscCall(ComputeOperatorCellCourantNumbers(op, cell_local));
     PetscCall(DMGetGlobalVector(rdy->dm_1dof, &cell_global));
     PetscCall(VecZeroEntries(cell_global));
-    PetscCall(DMLocalToGlobal(rdy->dm_1dof, cell_local, ADD_VALUES, cell_global));
+    PetscCall(DMLocalToGlobalBegin(rdy->dm_1dof, cell_local, ADD_VALUES, cell_global));
+    if (rdy->cfl.track_edge) {
+      PetscReal max_courant;
+      PetscCall(GetOperatorLocalMaxCourantNumber(op, &max_courant));
+      if (max_courant > 0.0) rdy->cfl.step_local_min_dt = PetscMin(rdy->cfl.step_local_min_dt, dt / max_courant);
+    }
+    PetscCall(DMLocalToGlobalEnd(rdy->dm_1dof, cell_local, ADD_VALUES, cell_global));
     PetscCall(DMRestoreLocalVector(rdy->dm_1dof, &cell_local));
     if (!rdy->cfl.cell_courant_seq) PetscCall(VecCreateLocalVector(cell_global, &rdy->cfl.cell_courant_seq));
     PetscReal max_cell_courant;
@@ -1312,6 +1320,16 @@ PetscErrorCode InitSolver(RDy rdy) {
   PetscCheck(time_adapt->enable || !rdy->cfl.write_history || rdy->config.numerics.temporal == TEMPORAL_EULER, rdy->comm, PETSC_ERR_USER,
              "The time step history (-time_step_history / output.time_series.time_steps) requires time.adaptive or temporal: euler");
   rdy->cfl.track = (time_adapt->enable || rdy->cfl.write_history) ? PETSC_TRUE : PETSC_FALSE;
+  // An edge's Courant number amax * L * dt / min(A_L, A_R) is one of the
+  // (non-negative) terms of the per-cell Courant number of its smaller
+  // neighbor, so the maximum edge Courant number never exceeds the maximum
+  // per-cell one. With target_courant_number >= max_cell_courant_number the
+  // edge limit cannot bind, and its reduction (two device syncs per RHS
+  // evaluation with libCEED) is skipped unless it is reported.
+  rdy->cfl.track_edge = (rdy->cfl.track && (rdy->cfl.write_history || rdy->cfl.check_courant || !time_adapt->enable ||
+                                            time_adapt->target_courant_number < time_adapt->max_cell_courant_number))
+                          ? PETSC_TRUE
+                          : PETSC_FALSE;
   PetscCall(RDyResetCFLDiagnostics(rdy));
   if (rdy->cfl.cell_courant_seq) PetscCall(VecDestroy(&rdy->cfl.cell_courant_seq));  // the mesh may have changed (AMR)
   if (rdy->cfl.track) {

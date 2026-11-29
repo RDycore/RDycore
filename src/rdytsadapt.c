@@ -111,9 +111,11 @@ static PetscErrorCode TSAdaptChoose_RDyCFL(TSAdapt adapt, TS ts, PetscReal h, Pe
 
   // the Courant number maxima ignore NaNs, so check the solution itself (the
   // new solution for TSRK, the step's initial solution for TSEULER); a NaN
-  // cannot be rolled back, so stop
-  PetscReal u_max;
-  PetscCall(VecNorm(ts->vec_sol, NORM_INFINITY, &u_max));
+  // cannot be rolled back, so stop. The check is a device sync, so it runs
+  // every nonfinite_check_interval steps (RDyAdvance also checks at the end of
+  // each coupling interval).
+  PetscReal u_max = 0.0;
+  if (step % rdy->cfl.nonfinite_check_interval == 0) PetscCall(VecNorm(ts->vec_sol, NORM_INFINITY, &u_max));
   if (PetscIsInfOrNanReal(u_max)) {
     PetscCall(WriteTimeStepHistory(rdy, step, ts->ptime, h, "nonfinite", courant, cell_courant, h, limit));
     PetscCall(RDyFlushTimeStepHistory(rdy));
@@ -187,10 +189,10 @@ static PetscErrorCode TSAdaptCreate_RDyCFL(TSAdapt adapt) {
   PetscFunctionBegin;
   TSAdapt_RDyCFL* cfl;
   PetscCall(PetscNew(&cfl));
-  adapt->data            = cfl;
-  adapt->ops->choose     = TSAdaptChoose_RDyCFL;
-  adapt->ops->destroy    = TSAdaptDestroy_RDyCFL;
-  adapt->ops->view       = TSAdaptView_RDyCFL;
+  adapt->data         = cfl;
+  adapt->ops->choose  = TSAdaptChoose_RDyCFL;
+  adapt->ops->destroy = TSAdaptDestroy_RDyCFL;
+  adapt->ops->view    = TSAdaptView_RDyCFL;
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 

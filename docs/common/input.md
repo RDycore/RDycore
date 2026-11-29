@@ -842,7 +842,12 @@ Two methods are available:
 The coupling interval is always ended exactly, by shortening the last step if needed.
 Rainfall and boundary conditions are held fixed within a coupling interval as for fixed
 time steps, and time-averaged output and boundary flux time series are weighted by the
-length of each step. A run stops with an error if the solution becomes non-finite. With
+length of each step. A run stops with an error if the solution becomes non-finite. The solution is checked every 100 steps
+(`-nonfinite_check_interval <n>`; each check synchronizes with the GPU) and at the end of every coupling
+interval, since a non-finite solution cannot be recovered by rejecting a step. When
+`target_courant_number` is at least `max_cell_courant_number`, the edge limit cannot bind (an edge's
+Courant number never exceeds the per-cell Courant number of its smaller neighbor), so the edge Courant
+number is not computed unless the time step history or `-adaptive_check_courant` reports it. With
 `-adaptive_check_courant <factor>`, a run stops with an error if a coupling interval's
 maximum edge or per-cell Courant number exceeds `factor` times its limit.
 

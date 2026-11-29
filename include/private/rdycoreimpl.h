@@ -224,6 +224,8 @@ struct _p_RDy {
   // does not depend on the step size. All times are in seconds.
   struct {
     PetscBool track;                      // compute the CFL time step in every RHS evaluation?
+    PetscBool track_edge;                 // also compute the edge Courant number (skipped when its limit cannot bind)?
+    PetscInt  nonfinite_check_interval;   // check the solution for NaN/Inf every this many steps (and at interval ends)
     PetscReal step_local_min_dt;          // local min edge CFL time step over the RHS evaluations of the current step
     PetscReal interval_min_dt;            // global min edge CFL time step over accepted steps of the coupling interval
     PetscReal interval_max_courant;       // global max edge Courant number over accepted steps of the coupling interval
