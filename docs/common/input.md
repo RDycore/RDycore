@@ -406,8 +406,9 @@ RDycore. The parameters that define these discretizations are
   a non-zero `h_anuga_reg_parameter` by default (see `physics`). Useful options:
   `-rdy_jacobian analytic|fd|mf` (default `analytic`), `-rdy_positivity
   clip|vi|none` (keep depths non-negative inside Newton; default `clip`),
-  `-rdy_augroe_positivity speed|none` (bed-source limiting of `augmented_roe`;
-  see the [theory guide](../theory/augmented_roe.md)), and the PETSc `-snes_*`,
+  `-rdy_augroe_positivity speed|none` (bed-source limiting of `augmented_roe`)
+  and `-rdy_augroe_dry_band <h_wet>` (continuous dry switch of `augmented_roe`,
+  default `1e-5` m; see the [theory guide](../theory/augmented_roe.md)), and the PETSc `-snes_*`,
   `-ksp_*` and `-pc_*` options.
 * `riemann`: determines the form of the Riemann solver used for the shallow
   water equations. Can be `roe` for the Roe solver or `hllc` for the HLLC solver.

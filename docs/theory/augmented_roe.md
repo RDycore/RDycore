@@ -143,6 +143,37 @@ shorelines should still be checked for negative depths. The derivation is
 given in the RDycore SWE equations document (section "Positivity of the
 augmented Roe flux at bed steps").
 
+## Continuous dry switch (implicit methods)
+
+A cell is treated as exactly dry when its depth is at or below `tiny_h`: its
+depth is set to zero and the dry-front branches of the solver become available.
+This switch is abrupt. When a cell on top of a bed step dries out, the deep
+cell below it loses the wall reaction that the regular branch provided, and
+its momentum flux jumps (by 0.12 m$^2$/s$^2$ on Houston1km) however little
+water the upper cell held. An explicit step simply jumps across this, but
+Newton's method cannot converge when the solution of an implicit step lies on
+the jump.
+
+Implicit runs therefore blend the edge flux continuously across a thin dry
+band $(h_{tiny}, h_{wet})$. Each side of an edge whose depth lies in the band
+is evaluated both as it is and as exactly dry, and the (up to four) fluxes are
+combined with the C$^1$ wetness weight
+
+$$
+w(h) = \begin{cases} 0, & h \le h_{tiny} \\ 3s^2 - 2s^3, &
+s = \dfrac{h - h_{tiny}}{h_{wet} - h_{tiny}} \\ 1, & h \ge h_{wet}
+\end{cases}
+$$
+
+as $G = w_L w_R\, G(U_L, U_R) + w_L (1 - w_R)\, G(U_L, 0) + (1 - w_L) w_R\,
+G(0, U_R)$. Each evaluation conserves mass, so the blend does too. Since
+$w = 0$ at `tiny_h`, the jump inside $G$ never shows, and the Jacobian
+includes the $w'(h)$ terms exactly. States at rest with dry or fully wet cells
+are unchanged; only cells with depths inside the band are affected.
+
+The band is set with `-rdy_augroe_dry_band <h_wet>` (in metres). The default is
+$10^{-5}$ m for implicit methods and 0 (off) for explicit methods.
+
 ## Limitations
 
 The method is currently first order and supports flow without tracers. It is
