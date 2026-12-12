@@ -1,0 +1,75 @@
+# 1D dam break on a 2D triangle mesh with adaptive mesh refinement AND
+# ARK-IMEX implicit Manning friction (n = 0.03).
+#
+# Exercises the combined AMR + 4D-Var/implicit stack: each mesh adaptation
+# destroys and rebuilds the TS, the operator, and the analytic IMEX friction
+# Jacobian (RegisterSWEIMEXFriction / DestroySWERHSJacobian) while conserving
+# water volume to machine precision and giving identical results across ranks.
+physics:
+  flow:
+    mode: swe
+    source:
+      method: ark_imex
+
+numerics:
+  spatial: fv
+  temporal: arkimex
+  riemann: roe
+
+logging:
+  level: warning
+
+time:
+  stop: 1.5
+  unit: seconds
+  time_step: 0.005
+  coupling_interval: 0.5
+
+grid:
+  file: channel_100x4_tri.msh
+
+regions:
+  - name: left
+    grid_region_id: 1
+  - name: right
+    grid_region_id: 2
+
+surface_composition:
+  - region: left
+    material: rough_bed
+  - region: right
+    material: rough_bed
+
+materials:
+  - name: rough_bed
+    properties:
+      manning:
+        value: 0.03
+
+initial_conditions:
+  - region: left
+    flow: deep_ic
+  - region: right
+    flow: shallow_ic
+
+boundaries:
+  - name: boundary
+    grid_boundary_id: 1
+
+boundary_conditions:
+  - boundaries: [boundary]
+    flow: reflecting_bc
+
+flow_conditions:
+  - name: deep_ic
+    type: dirichlet
+    height: 2
+    x_momentum: 0
+    y_momentum: 0
+  - name: shallow_ic
+    type: dirichlet
+    height: 1
+    x_momentum: 0
+    y_momentum: 0
+  - name: reflecting_bc
+    type: reflecting

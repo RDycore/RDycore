@@ -99,6 +99,8 @@ int main(int argc, char *argv[]) {
       }
     }
 
+    PetscCall(RDyRunVerificationFromOptions(rdy));
+
     // clean up
     PetscCall(PetscFree(h));
     PetscCall(PetscFree(hu));

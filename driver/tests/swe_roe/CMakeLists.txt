@@ -26,6 +26,12 @@ file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/ex2b_arkimex.yaml
      DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
 foreach(config basic ceed)
   add_test(swe_roe_ex2b_arkimex_c_np_1_${config} ${MPIEXEC} ${MPIEXEC_FLAGS} -n 1 ${rdycore_c_driver} ex2b_arkimex.yaml -ts_adapt_type none ${${config}_args})
+  add_rdy_test(NAME swe_roe_ex2b_arkimex_verify_${config}
+               OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/output/swe_roe_ex2b_arkimex_verify.out
+               RTOL 1e-10 ATOL 1e-12
+               KEEP_REGEX "^(RDy |  )"
+               COMMAND ${MPIEXEC} ${MPIEXEC_FLAGS} -n 1 ${rdycore_c_driver} ex2b_arkimex.yaml
+                       -ts_adapt_type none -rdy_summary ${${config}_args})
 endforeach()
 
 # Dirichlet BC test

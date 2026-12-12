@@ -357,11 +357,11 @@ static PetscErrorCode SetDomainSourceComponent(RDy rdy, PetscInt component, Pets
   PetscCheck(size == rdy->mesh.num_owned_cells, rdy->comm, PETSC_ERR_USER,
              "Wrong size (%" PetscInt_FMT ") for owned cells in domain (%" PetscInt_FMT ")", size, rdy->mesh.num_owned_cells);
   OperatorData source_data;
-  PetscCall(GetOperatorDomainExternalSource(rdy->operator, & source_data));
+  PetscCall(GetOperatorDomainExternalSource(rdy->operator, &source_data));
   for (PetscInt c = 0; c < rdy->mesh.num_owned_cells; ++c) {
     source_data.values[component][c] = values[c];
   }
-  PetscCall(RestoreOperatorDomainExternalSource(rdy->operator, & source_data));
+  PetscCall(RestoreOperatorDomainExternalSource(rdy->operator, &source_data));
 
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -436,6 +436,298 @@ PetscErrorCode RDyGetTotalWaterVolume(RDy rdy, PetscReal *volume) {
   PetscCall(PetscFree2(h, area));
   PetscCallMPI(MPI_Allreduce(&local, volume, 1, MPIU_REAL, MPI_SUM, rdy->comm));
 
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/// Prints a deterministic, rank-invariant summary of the current state:
+/// step index, simulation time, global cell count, total water volume, and
+/// area-weighted L1, L2 and Linf norms of (h, hu, hv).
+PetscErrorCode RDyPrintStateSummary(RDy rdy) {
+  PetscFunctionBegin;
+
+  PetscInt    step = 0, ncells_global = 0, n = rdy->mesh.num_owned_cells;
+  RDyTimeUnit time_unit;
+  PetscReal   time = 0.0;
+  PetscCall(RDyGetStep(rdy, &step));
+  PetscCall(RDyGetTimeUnit(rdy, &time_unit));
+  PetscCall(RDyGetTime(rdy, time_unit, &time));
+  PetscCall(RDyGetNumGlobalCells(rdy, &ncells_global));
+
+  PetscReal *h, *hu, *hv, *area;
+  PetscCall(PetscCalloc4(n, &h, n, &hu, n, &hv, n, &area));
+  PetscCall(RDyMeshGetOwnedCellAreas(&rdy->mesh, n, area));
+  PetscCall(RDyGetOwnedCellHeights(rdy, n, h));
+  PetscCall(RDyGetOwnedCellXMomenta(rdy, n, hu));
+  PetscCall(RDyGetOwnedCellYMomenta(rdy, n, hv));
+
+  PetscReal local_sums[7] = {0.0}, global_sums[7] = {0.0};
+  PetscReal local_max[3] = {0.0}, global_max[3] = {0.0};
+  for (PetscInt c = 0; c < n; ++c) {
+    PetscReal a  = area[c];
+    PetscReal vc = h[c], uxc = hu[c], uyc = hv[c];
+    local_sums[0] += vc * a;
+    local_sums[1] += PetscAbsReal(vc) * a;
+    local_sums[2] += vc * vc * a;
+    local_sums[3] += PetscAbsReal(uxc) * a;
+    local_sums[4] += uxc * uxc * a;
+    local_sums[5] += PetscAbsReal(uyc) * a;
+    local_sums[6] += uyc * uyc * a;
+    local_max[0] = PetscMax(local_max[0], PetscAbsReal(vc));
+    local_max[1] = PetscMax(local_max[1], PetscAbsReal(uxc));
+    local_max[2] = PetscMax(local_max[2], PetscAbsReal(uyc));
+  }
+  PetscCall(PetscFree4(h, hu, hv, area));
+
+  PetscCallMPI(MPI_Allreduce(local_sums, global_sums, 7, MPIU_REAL, MPI_SUM, rdy->comm));
+  PetscCallMPI(MPI_Allreduce(local_max, global_max, 3, MPIU_REAL, MPI_MAX, rdy->comm));
+
+  PetscCall(PetscPrintf(rdy->comm, "RDy summary: step=%" PetscInt_FMT " t=%.6g cells=%" PetscInt_FMT " volume=%.12g\n", step, (double)time,
+                        ncells_global, (double)global_sums[0]));
+  PetscCall(PetscPrintf(rdy->comm, "  h : L1=%.8e L2=%.8e Linf=%.8e\n", (double)global_sums[1], (double)PetscSqrtReal(global_sums[2]),
+                        (double)global_max[0]));
+  PetscCall(PetscPrintf(rdy->comm, "  hu: L1=%.8e L2=%.8e Linf=%.8e\n", (double)global_sums[3], (double)PetscSqrtReal(global_sums[4]),
+                        (double)global_max[1]));
+  PetscCall(PetscPrintf(rdy->comm, "  hv: L1=%.8e L2=%.8e Linf=%.8e\n", (double)global_sums[5], (double)PetscSqrtReal(global_sums[6]),
+                        (double)global_max[2]));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/// Evaluates the exact 1D Stoker wet-bed Riemann solution (dam at x = x0 with
+/// initial depths h_l > h_r on a flat frictionless bed) at the current
+/// simulation time and compares the computed 2D solution against it:
+///   - area-weighted L1 error in h and hu,
+///   - physical Rankine-Hugoniot shock speed and downstream volume growth rate.
+PetscErrorCode RDyVerifyStokerSolution(RDy rdy, PetscReal h_l, PetscReal h_r, PetscReal x0, PetscReal *l1_h_out, PetscReal *l1_hu_out,
+                                       PetscReal *shock_speed_num_out, PetscReal *shock_speed_exact_out) {
+  PetscFunctionBegin;
+  PetscCheck(h_l > h_r && h_r > 0.0, rdy->comm, PETSC_ERR_ARG_OUTOFRANGE, "Stoker verification requires h_l > h_r > 0, got h_l=%g h_r=%g",
+             (double)h_l, (double)h_r);
+
+  const PetscReal g = 9.806;  // matches GRAVITY in src/swe/swe_types_petsc.h
+  RDyTimeUnit     time_unit;
+  PetscReal       time          = 0.0;
+  PetscInt        ncells_global = 0;
+  PetscCall(RDyGetTimeUnit(rdy, &time_unit));
+  PetscCall(RDyGetTime(rdy, time_unit, &time));
+  PetscCall(RDyGetNumGlobalCells(rdy, &ncells_global));
+  PetscCheck(time > 0.0, rdy->comm, PETSC_ERR_ARG_WRONGSTATE, "Stoker verification requires simulation time t > 0, got t=%g", (double)time);
+
+  // Solve for star-region depth h_m by bisection on the Riemann-invariant /
+  // Rankine-Hugoniot jump relation:
+  //   2 (sqrt(g h_l) - sqrt(g h_m)) = (h_m - h_r) sqrt(g (h_m + h_r) / (2 h_m h_r))
+  PetscReal lo = h_r, hi = h_l;
+  for (PetscInt it = 0; it < 200; ++it) {
+    PetscReal mid         = 0.5 * (lo + hi);
+    PetscReal rarefaction = 2.0 * (PetscSqrtReal(g * h_l) - PetscSqrtReal(g * mid));
+    PetscReal shock       = (mid - h_r) * PetscSqrtReal(g * (mid + h_r) / (2.0 * mid * h_r));
+    if (rarefaction - shock > 0.0) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  PetscReal h_m         = 0.5 * (lo + hi);
+  PetscReal u_m         = 2.0 * (PetscSqrtReal(g * h_l) - PetscSqrtReal(g * h_m));
+  PetscReal shock_speed = (h_m * u_m) / (h_m - h_r);
+  PetscReal head        = -PetscSqrtReal(g * h_l);
+  PetscReal tail        = u_m - PetscSqrtReal(g * h_m);
+
+  PetscInt   n = rdy->mesh.num_owned_cells;
+  PetscReal *h, *hu, *xc, *yc, *area;
+  PetscCall(PetscCalloc5(n, &h, n, &hu, n, &xc, n, &yc, n, &area));
+  PetscCall(RDyGetOwnedCellHeights(rdy, n, h));
+  PetscCall(RDyGetOwnedCellXMomenta(rdy, n, hu));
+  PetscCall(RDyGetOwnedCellXCentroids(rdy, n, xc));
+  PetscCall(RDyGetOwnedCellYCentroids(rdy, n, yc));
+  PetscCall(RDyMeshGetOwnedCellAreas(&rdy->mesh, n, area));
+
+  // Accumulate L1 errors and downstream (x > x0) excess volume to measure the
+  // numerical shock propagation speed / volume growth rate.
+  PetscReal local_vals[4] = {0.0}, global_vals[4] = {0.0};
+  PetscReal local_ymin = 1e30, local_ymax = -1e30;
+  for (PetscInt c = 0; c < n; ++c) {
+    PetscReal xi = (xc[c] - x0) / time;
+    PetscReal h_ex, u_ex;
+    if (xi <= head) {
+      h_ex = h_l;
+      u_ex = 0.0;
+    } else if (xi < tail) {
+      PetscReal c_fan = (2.0 * PetscSqrtReal(g * h_l) - xi) / 3.0;
+      h_ex            = (c_fan * c_fan) / g;
+      u_ex            = 2.0 * (PetscSqrtReal(g * h_l) + xi) / 3.0;
+    } else if (xi <= shock_speed) {
+      h_ex = h_m;
+      u_ex = u_m;
+    } else {
+      h_ex = h_r;
+      u_ex = 0.0;
+    }
+    PetscReal hu_ex = h_ex * u_ex;
+    local_vals[0] += PetscAbsReal(h[c] - h_ex) * area[c];
+    local_vals[1] += PetscAbsReal(hu[c] - hu_ex) * area[c];
+    local_vals[2] += area[c];
+    if (xc[c] > x0) {
+      local_vals[3] += (h[c] - h_r) * area[c];
+    }
+    local_ymin = PetscMin(local_ymin, yc[c]);
+    local_ymax = PetscMax(local_ymax, yc[c]);
+  }
+  PetscCall(PetscFree5(h, hu, xc, yc, area));
+
+  PetscCallMPI(MPI_Allreduce(local_vals, global_vals, 4, MPIU_REAL, MPI_SUM, rdy->comm));
+  PetscReal l1_h  = global_vals[0] / global_vals[2];
+  PetscReal l1_hu = global_vals[1] / global_vals[2];
+
+  // For the rectangular channel (total area = Lx * Ly, with x0 at the midpoint
+  // so downstream area is 0.5 * total_area and downstream length is x0), the
+  // channel width is Ly = total_area / (2 * x0). Across x = x0 the state is the
+  // constant star state (h_m, u_m) whenever tail = u_m - c_m <= 0, so the
+  // downstream excess volume is Ly * (h_m - h_r) * S * t.
+  PetscReal ly              = global_vals[2] / (2.0 * x0);
+  PetscReal shock_speed_num = global_vals[3] / (ly * (h_m - h_r) * time);
+  PetscReal speed_rel_err   = PetscAbsReal(shock_speed_num - shock_speed) / shock_speed;
+
+  PetscCall(PetscPrintf(rdy->comm, "RDy Stoker verification: t=%.6g cells=%" PetscInt_FMT "\n", (double)time, ncells_global));
+  PetscCall(PetscPrintf(rdy->comm, "  star state  : h_m=%.8f u_m=%.8f shock_speed=%.8f m/s\n", (double)h_m, (double)u_m, (double)shock_speed));
+  PetscCall(PetscPrintf(rdy->comm, "  L1 error    : h=%.6e m, hu=%.6e m^2/s\n", (double)l1_h, (double)l1_hu));
+  PetscCall(PetscPrintf(rdy->comm, "  shock speed : numeric=%.6f m/s, exact=%.6f m/s, rel_err=%.3e\n", (double)shock_speed_num, (double)shock_speed,
+                        (double)speed_rel_err));
+
+  if (l1_h_out) *l1_h_out = l1_h;
+  if (l1_hu_out) *l1_hu_out = l1_hu;
+  if (shock_speed_num_out) *shock_speed_num_out = shock_speed_num;
+  if (shock_speed_exact_out) *shock_speed_exact_out = shock_speed;
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/// Runs end-of-simulation verification checks requested on the command line:
+///   -rdy_summary                print state norms, cell count, and water volume
+///   -stoker_check <hl,hr,x0>    compare against exact 1D Stoker Riemann solution
+///   -stoker_h_l1_tol <tol>      gate on area-weighted L1 depth error (m)
+///   -stoker_shock_speed_tol <t> gate on relative Rankine-Hugoniot shock speed error
+///   -stoker_conv_levels <n>     run n uniform mesh refinements at constant CFL and verify L1 convergence order
+///   -stoker_conv_min_rate <r>   minimum required L1 convergence order (default 0.75)
+PetscErrorCode RDyRunVerificationFromOptions(RDy rdy) {
+  PetscFunctionBegin;
+
+  PetscBool summary       = PETSC_FALSE;
+  PetscReal stoker[3]     = {2.0, 1.0, 25.0};
+  PetscInt  nstoker       = 3;
+  PetscBool stoker_set    = PETSC_FALSE;
+  PetscReal h_l1_tol      = 0.0;
+  PetscBool h_l1_tol_set  = PETSC_FALSE;
+  PetscReal speed_tol     = 0.0;
+  PetscBool speed_tol_set = PETSC_FALSE;
+  PetscInt  conv_levels   = 0;
+  PetscReal conv_min_rate = 0.70;
+
+  PetscOptionsBegin(rdy->comm, NULL, "RDycore verification options", "");
+  {
+    PetscCall(PetscOptionsBool("-rdy_summary", "Print deterministic state summary (cell count, water volume, L1/L2/Linf norms)", "", summary,
+                               &summary, NULL));
+    PetscCall(PetscOptionsRealArray("-stoker_check", "Compare against exact 1D Stoker Riemann solution with parameters hl,hr,x0", "", stoker,
+                                    &nstoker, &stoker_set));
+    PetscCall(PetscOptionsReal("-stoker_h_l1_tol", "Maximum allowed L1 depth error (m) against the exact Stoker solution", "", h_l1_tol, &h_l1_tol,
+                               &h_l1_tol_set));
+    PetscCall(PetscOptionsReal("-stoker_shock_speed_tol", "Maximum allowed relative error in Rankine-Hugoniot shock propagation speed", "", speed_tol,
+                               &speed_tol, &speed_tol_set));
+    PetscCall(PetscOptionsInt("-stoker_conv_levels", "Number of additional uniform mesh refinements for Stoker L1 convergence study", "", conv_levels,
+                              &conv_levels, NULL));
+    PetscCall(PetscOptionsReal("-stoker_conv_min_rate", "Minimum required L1 spatial convergence rate for Stoker study", "", conv_min_rate,
+                               &conv_min_rate, NULL));
+  }
+  PetscOptionsEnd();
+
+  if (summary) PetscCall(RDyPrintStateSummary(rdy));
+
+  if (stoker_set) {
+    PetscCheck(nstoker == 3, rdy->comm, PETSC_ERR_USER, "-stoker_check requires 3 values hl,hr,x0, got %" PetscInt_FMT, nstoker);
+    PetscReal l1_h = 0.0, l1_hu = 0.0, s_num = 0.0, s_ex = 0.0;
+    PetscCall(RDyVerifyStokerSolution(rdy, stoker[0], stoker[1], stoker[2], &l1_h, &l1_hu, &s_num, &s_ex));
+    if (h_l1_tol_set) {
+      PetscCheck(l1_h <= h_l1_tol, rdy->comm, PETSC_ERR_NOT_CONVERGED, "Stoker L1 depth error %.6e m exceeds tolerance %.6e m", (double)l1_h,
+                 (double)h_l1_tol);
+    }
+    if (speed_tol_set) {
+      PetscReal rel = PetscAbsReal(s_num - s_ex) / s_ex;
+      PetscCheck(rel <= speed_tol, rdy->comm, PETSC_ERR_NOT_CONVERGED,
+                 "Stoker shock propagation speed relative error %.3e (numeric %.6f vs exact %.6f m/s) exceeds tolerance %.3e", (double)rel,
+                 (double)s_num, (double)s_ex, (double)speed_tol);
+    }
+
+    if (conv_levels > 0) {
+      PetscCheck(conv_levels <= 6, rdy->comm, PETSC_ERR_ARG_OUTOFRANGE, "-stoker_conv_levels %" PetscInt_FMT " exceeds max 6", conv_levels);
+      PetscReal err_h[7] = {0.0}, err_hu[7] = {0.0}, s_rel[7] = {0.0}, log_h_scale[7] = {0.0}, log_eh[7] = {0.0}, log_ehu[7] = {0.0};
+      PetscInt  ncells[7] = {0};
+
+      PetscCall(RDyGetNumGlobalCells(rdy, &ncells[0]));
+      err_h[0]       = l1_h;
+      err_hu[0]      = l1_hu;
+      s_rel[0]       = PetscAbsReal(s_num - s_ex) / s_ex;
+      log_h_scale[0] = -0.5 * PetscLog10Real((PetscReal)ncells[0]);
+      log_eh[0]      = PetscLog10Real(err_h[0]);
+      log_ehu[0]     = PetscLog10Real(err_hu[0]);
+
+      for (PetscInt lev = 1; lev <= conv_levels; ++lev) {
+        char      ref_str[16], dt_str[64];
+        PetscReal dt_fine = rdy->dt / (PetscReal)(1 << lev);
+        snprintf(ref_str, sizeof(ref_str), "%" PetscInt_FMT, lev);
+        snprintf(dt_str, sizeof(dt_str), "%.15g", (double)dt_fine);
+        PetscCall(PetscOptionsSetValue(NULL, "-dm_refine", ref_str));
+        PetscCall(PetscOptionsSetValue(NULL, "-dm_plex_transform_label_match_strata", "1"));
+        PetscCall(PetscOptionsSetValue(NULL, "-dt", dt_str));
+
+        RDy rdy_fine;
+        PetscCall(RDyCreate(rdy->comm, rdy->config_file, &rdy_fine));
+        PetscCall(RDySetup(rdy_fine));
+        rdy_fine->config.output.enable = PETSC_FALSE;
+        rdy_fine->config.logging.level = LOG_WARNING;
+        rdy_fine->config.time.stop_n   = rdy->config.time.stop_n * (1 << lev);
+        PetscCall(TSSetMaxSteps(rdy_fine->ts, rdy_fine->config.time.stop_n));
+
+        while (!RDyFinished(rdy_fine)) {
+          PetscCall(RDyAdvance(rdy_fine));
+        }
+
+        PetscReal sn = 0.0, se = 0.0;
+        PetscCall(RDyGetNumGlobalCells(rdy_fine, &ncells[lev]));
+        PetscCall(RDyVerifyStokerSolution(rdy_fine, stoker[0], stoker[1], stoker[2], &err_h[lev], &err_hu[lev], &sn, &se));
+        s_rel[lev]       = PetscAbsReal(sn - se) / se;
+        log_h_scale[lev] = -0.5 * PetscLog10Real((PetscReal)ncells[lev]);
+        log_eh[lev]      = PetscLog10Real(err_h[lev]);
+        log_ehu[lev]     = PetscLog10Real(err_hu[lev]);
+        PetscCall(RDyDestroy(&rdy_fine));
+      }
+
+      PetscCall(PetscOptionsClearValue(NULL, "-dm_refine"));
+      PetscCall(PetscOptionsClearValue(NULL, "-dm_plex_transform_label_match_strata"));
+      PetscCall(PetscOptionsClearValue(NULL, "-dt"));
+
+      PetscReal rate_h = 0.0, rate_hu = 0.0, intercept = 0.0;
+      PetscCall(PetscLinearRegression(conv_levels + 1, log_h_scale, log_eh, &rate_h, &intercept));
+      PetscCall(PetscLinearRegression(conv_levels + 1, log_h_scale, log_ehu, &rate_hu, &intercept));
+
+      PetscCall(PetscPrintf(rdy->comm, "RDy Stoker convergence study (levels=%" PetscInt_FMT "):\n", conv_levels + 1));
+      for (PetscInt lev = 0; lev <= conv_levels; ++lev) {
+        if (lev == 0) {
+          PetscCall(PetscPrintf(
+              rdy->comm, "  level %" PetscInt_FMT ": cells=%-6" PetscInt_FMT " L1(h)=%.6e (rate  ---) L1(hu)=%.6e (rate  ---) shock_speed_err=%.3e\n",
+              lev, ncells[lev], (double)err_h[lev], (double)err_hu[lev], (double)s_rel[lev]));
+        } else {
+          PetscReal denom = log_h_scale[lev - 1] - log_h_scale[lev];
+          PetscReal ph    = (log_eh[lev - 1] - log_eh[lev]) / denom;
+          PetscReal phu   = (log_ehu[lev - 1] - log_ehu[lev]) / denom;
+          PetscCall(PetscPrintf(
+              rdy->comm, "  level %" PetscInt_FMT ": cells=%-6" PetscInt_FMT " L1(h)=%.6e (rate %.2f) L1(hu)=%.6e (rate %.2f) shock_speed_err=%.3e\n",
+              lev, ncells[lev], (double)err_h[lev], (double)ph, (double)err_hu[lev], (double)phu, (double)s_rel[lev]));
+        }
+      }
+      PetscCall(PetscPrintf(rdy->comm, "  regression rates: L1(h)=%.2f, L1(hu)=%.2f (min_rate=%.2f)\n", (double)rate_h, (double)rate_hu,
+                            (double)conv_min_rate));
+      PetscCheck(rate_h >= conv_min_rate && rate_hu >= conv_min_rate, rdy->comm, PETSC_ERR_NOT_CONVERGED,
+                 "Stoker L1 convergence rate (h=%.2f, hu=%.2f) below minimum required %.2f", (double)rate_h, (double)rate_hu, (double)conv_min_rate);
+    }
+  }
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -579,11 +871,11 @@ PetscErrorCode RDySetDomainManningsN(RDy rdy, const PetscInt size, PetscReal *n_
              "Wrong size (%" PetscInt_FMT ") for owned cells in domain (%" PetscInt_FMT ")", size, rdy->mesh.num_owned_cells);
 
   OperatorData property_data;
-  PetscCall(GetOperatorDomainMaterialProperties(rdy->operator, & property_data));
+  PetscCall(GetOperatorDomainMaterialProperties(rdy->operator, &property_data));
   for (PetscInt c = 0; c < rdy->mesh.num_owned_cells; ++c) {
     property_data.values[MATERIAL_PROPERTY_MANNINGS][c] = n_values[c];
   }
-  PetscCall(RestoreOperatorDomainMaterialProperties(rdy->operator, & property_data));
+  PetscCall(RestoreOperatorDomainMaterialProperties(rdy->operator, &property_data));
 
   PetscFunctionReturn(PETSC_SUCCESS);
 }

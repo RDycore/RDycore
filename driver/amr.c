@@ -561,6 +561,8 @@ int main(int argc, char *argv[]) {
                  (double)volume, (double)expected_volume, (double)rel, (double)expected_volume_tol);
     }
 
+    PetscCall(RDyRunVerificationFromOptions(rdy));
+
     PetscCall(RDyDestroy(&rdy));
   }
 

@@ -252,6 +252,7 @@ include_directories(${mpi_dirs})
 if (ENABLE_TESTS)
   include(CTest)
   enable_testing()
+  include(rdy_test)
 endif()
 
 if (ENABLE_COVERAGE)

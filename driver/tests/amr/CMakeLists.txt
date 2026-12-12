@@ -36,6 +36,7 @@ endforeach()
 # reporting the water volume across every adapt.
 file(COPY
      ${CMAKE_CURRENT_SOURCE_DIR}/channel_wave_amr.yaml
+     ${CMAKE_CURRENT_SOURCE_DIR}/channel_wave_amr_arkimex.yaml
      ${CMAKE_CURRENT_SOURCE_DIR}/dam_break_amr.yaml
      ${CMAKE_CURRENT_SOURCE_DIR}/still_water_ramp.yaml
      ${CMAKE_CURRENT_SOURCE_DIR}/still_water_dem.yaml
@@ -242,4 +243,57 @@ foreach(np 1 3)
   add_test(amr_source_follows_its_region_c_np_${np} ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${amr_c_driver} channel_source_amr.yaml -options_left
            ${amr_jump_args} -refine_allow_coarsening -refine_check_volume
            -refine_expect_water_volume 150.02)
+endforeach()
+
+# ----------------------------------------------------------------------------
+# PETSc-style golden output verification tests (output/*.out + rdy_diff.py)
+# ----------------------------------------------------------------------------
+
+# 1. Exact Stoker Riemann convergence and Rankine-Hugoniot shock-speed study on
+#    uniform meshes (level 0: 800 cells -> level 1: 3200 cells at constant CFL).
+add_rdy_test(NAME amr_stoker_convergence
+             OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/output/amr_stoker_convergence.out
+             RTOL 1e-6 ATOL 1e-10
+             KEEP_REGEX "^(RDy |  )"
+             COMMAND ${MPIEXEC} ${MPIEXEC_FLAGS} -n 1 ${rdycore_driver} channel_wave_amr.yaml
+                     -options_left -rdy_summary -stoker_check 2,1,25
+                     -stoker_conv_levels 1 -stoker_h_l1_tol 0.02 -stoker_shock_speed_tol 1e-3)
+
+# 2. Solution-driven AMR + coarsening on the Stoker Riemann problem (1 and 3
+#    ranks compared against the same golden .out file: verifies cell counts,
+#    state norms, Stoker L1 error 0.0144 m on 1184 cells, and shock speed).
+foreach(np 1 3)
+  add_rdy_test(NAME amr_channel_wave_verify_np_${np}
+               OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/output/amr_channel_wave_verify.out
+               RTOL 1e-10 ATOL 1e-12
+               KEEP_REGEX "^(AMR: [0-9]+ cells|RDy |  )"
+               COMMAND ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${amr_c_driver} channel_wave_amr.yaml
+                       -options_left ${amr_jump_args} -refine_allow_coarsening
+                       -rdy_summary -stoker_check 2,1,25
+                       -stoker_h_l1_tol 0.016 -stoker_shock_speed_tol 1e-3)
+endforeach()
+
+# 3. 2D breach dam break with AMR + coarsening (1 and 3 ranks compared against
+#    the same golden .out file: verifies cell count sequence and 2D state norms).
+foreach(np 1 3)
+  add_rdy_test(NAME amr_dam_break_verify_np_${np}
+               OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/output/amr_dam_break_verify.out
+               RTOL 1e-10 ATOL 1e-12
+               KEEP_REGEX "^(AMR: [0-9]+ cells|RDy |  )"
+               COMMAND ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${amr_c_driver} dam_break_amr.yaml
+                       -options_left ${amr_jump_args} -refine_allow_coarsening -rdy_summary)
+endforeach()
+
+# 4. Combined AMR + implicit ARK-IMEX Manning friction (1 and 3 ranks compared
+#    against the same golden .out file: verifies TS + analytic IMEX Jacobian
+#    teardown/rebuild across mesh adaptations and mass conservation).
+foreach(np 1 3)
+  add_rdy_test(NAME amr_implicit_arkimex_verify_np_${np}
+               OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/output/amr_implicit_arkimex_verify.out
+               RTOL 1e-8 ATOL 1e-10
+               KEEP_REGEX "^(AMR: [0-9]+ cells|RDy |  )"
+               COMMAND ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${amr_c_driver} channel_wave_amr_arkimex.yaml
+                       -options_left ${amr_jump_args} -refine_allow_coarsening
+                       -ts_adapt_type none -snes_rtol 1e-12 -snes_atol 1e-50 -ksp_rtol 1e-12
+                       -rdy_summary)
 endforeach()

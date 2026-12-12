@@ -84,6 +84,10 @@ PETSC_EXTERN PetscErrorCode RDyGetOwnedCellYCentroids(RDy rdy, const PetscInt si
 PETSC_EXTERN PetscErrorCode RDyGetOwnedCellZCentroids(RDy rdy, const PetscInt size, PetscReal *values);
 PETSC_EXTERN PetscErrorCode RDyGetOwnedCellAreas(RDy rdy, const PetscInt size, PetscReal *values);
 PETSC_EXTERN PetscErrorCode RDyGetTotalWaterVolume(RDy rdy, PetscReal *volume);
+PETSC_EXTERN PetscErrorCode RDyPrintStateSummary(RDy rdy);
+PETSC_EXTERN PetscErrorCode RDyVerifyStokerSolution(RDy rdy, PetscReal h_l, PetscReal h_r, PetscReal x0, PetscReal *l1_h_out, PetscReal *l1_hu_out,
+                                                    PetscReal *shock_speed_num_out, PetscReal *shock_speed_exact_out);
+PETSC_EXTERN PetscErrorCode RDyRunVerificationFromOptions(RDy rdy);
 PETSC_EXTERN PetscErrorCode RDyGetOwnedCellNaturalIDs(RDy rdy, const PetscInt size, PetscInt *values);
 
 PETSC_EXTERN PetscErrorCode RDyGetBoundaryEdgeXCentroids(RDy rdy, const PetscInt boundary_index, const PetscInt size, PetscReal *values);

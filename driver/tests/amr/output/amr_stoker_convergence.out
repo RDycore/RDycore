@@ -1,0 +1,16 @@
+RDy summary: step=2000 t=4 cells=800 volume=150
+  h : L1=1.50000000e+02 L2=1.52763780e+01 Linf=1.99976155e+00
+  hu: L1=1.17670778e+02 L2=1.43080211e+01 Linf=1.89811055e+00
+  hv: L1=5.25742022e-01 L2=1.34308872e-01 Linf=9.65957766e-02
+RDy Stoker verification: t=4 cells=800
+  star state  : h_m=1.45384089 u_m=1.30556750 shock_speed=4.18227501 m/s
+  L1 error    : h=1.828238e-02 m, hu=6.777910e-02 m^2/s
+  shock speed : numeric=4.184430 m/s, exact=4.182275 m/s, rel_err=5.153e-04
+RDy Stoker verification: t=4 cells=3200
+  star state  : h_m=1.45384089 u_m=1.30556750 shock_speed=4.18227501 m/s
+  L1 error    : h=1.080179e-02 m, hu=4.048491e-02 m^2/s
+  shock speed : numeric=4.181356 m/s, exact=4.182275 m/s, rel_err=2.197e-04
+RDy Stoker convergence study (levels=2):
+  level 0: cells=800    L1(h)=1.828238e-02 (rate  ---) L1(hu)=6.777910e-02 (rate  ---) shock_speed_err=5.153e-04
+  level 1: cells=3200   L1(h)=1.080179e-02 (rate 0.76) L1(hu)=4.048491e-02 (rate 0.74) shock_speed_err=2.197e-04
+  regression rates: L1(h)=0.76, L1(hu)=0.74 (min_rate=0.70)

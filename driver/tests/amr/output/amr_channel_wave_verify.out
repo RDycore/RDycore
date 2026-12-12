@@ -1,0 +1,16 @@
+AMR: 880 cells after adapting to the initial condition
+AMR: 1116 cells after adapt
+AMR: 1100 cells after adapt
+AMR: 1024 cells after adapt
+AMR: 980 cells after adapt
+AMR: 1012 cells after adapt
+AMR: 1040 cells after adapt
+AMR: 952 cells after adapt
+RDy summary: step=2000 t=4 cells=952 volume=150
+  h : L1=1.50000000e+02 L2=1.52801150e+01 Linf=1.99981516e+00
+  hu: L1=1.17671072e+02 L2=1.43642904e+01 Linf=1.90767257e+00
+  hv: L1=5.01741444e-01 L2=1.44176804e-01 Linf=1.14663621e-01
+RDy Stoker verification: t=4 cells=952
+  star state  : h_m=1.45384089 u_m=1.30556750 shock_speed=4.18227501 m/s
+  L1 error    : h=1.531741e-02 m, hu=5.667581e-02 m^2/s
+  shock speed : numeric=4.183912 m/s, exact=4.182275 m/s, rel_err=3.914e-04
