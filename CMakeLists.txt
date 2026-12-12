@@ -34,8 +34,12 @@ if (ENABLE_FORTRAN)
 endif()
 
 # Make sure PETSc can be found with pkgconfig
-set(PETSC_DIR $ENV{PETSC_DIR})
-set(PETSC_ARCH $ENV{PETSC_ARCH})
+if (NOT PETSC_DIR)
+  set(PETSC_DIR "$ENV{PETSC_DIR}" CACHE PATH "PETSc installation directory" FORCE)
+endif()
+if (NOT PETSC_ARCH)
+  set(PETSC_ARCH "$ENV{PETSC_ARCH}" CACHE STRING "PETSc architecture" FORCE)
+endif()
 set(ENV{PKG_CONFIG_PATH} "$ENV{PKG_CONFIG_PATH}:${PETSC_DIR}/${PETSC_ARCH}/lib/pkgconfig")
 
 find_package(PkgConfig REQUIRED)

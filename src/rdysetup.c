@@ -1495,6 +1495,7 @@ PetscErrorCode RDySetupSolverObjects(RDy rdy) {
     PetscCall(TSGetTime(rdy->ts, &ts_time));
     PetscCall(TSGetTimeStep(rdy->ts, &ts_dt));
     PetscCall(TSGetStepNumber(rdy->ts, &ts_step));
+    PetscCall(DestroySWERHSJacobian(rdy));
     PetscCall(TSDestroy(&rdy->ts));
   }
   PetscCall(InitSolver(rdy));
