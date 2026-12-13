@@ -2,7 +2,9 @@
 #include <rdycore.h>
 #include <time.h>
 
-static const char *help_str =
+#include "driver_amr.h"
+
+const char *rdy_amr_help_str =
     "rdycore_amr - a standalone RDycore driver for AMR problems\n"
     "usage: rdycore_amr [options] <filename.yaml>\n"
     "\n"
@@ -54,11 +56,6 @@ static const char *help_str =
     "\n"
     "  the mesh must be simplicial; the adapt refines it by bisection\n";
 
-static void usage(const char *exe_name) {
-  fprintf(stderr, "%s: usage:\n", exe_name);
-  fprintf(stderr, "%s <input.yaml>\n\n", exe_name);
-}
-
 typedef struct {
   char dir[PETSC_MAX_PATH_LEN];
   char file[PETSC_MAX_PATH_LEN];
@@ -105,12 +102,12 @@ PetscErrorCode ParseRefinementDataOptions(RefinementDataset *refinement_dataset)
 
     refinement_dataset->is_defined = PETSC_TRUE;
     refinement_dataset->date       = (struct tm){
-              .tm_year  = date[0] - 1900,
-              .tm_mon   = date[1] - 1,
-              .tm_mday  = date[2],
-              .tm_hour  = date[3],
-              .tm_min   = date[4],
-              .tm_isdst = -1,
+        .tm_year  = date[0] - 1900,
+        .tm_mon   = date[1] - 1,
+        .tm_mday  = date[2],
+        .tm_hour  = date[3],
+        .tm_min   = date[4],
+        .tm_isdst = -1,
     };
 
     refinement_dataset->current_date = (struct tm){
@@ -336,236 +333,231 @@ static PetscErrorCode StillWaterDeparture(RDy rdy, PetscReal eta, PetscReal *dep
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-int main(int argc, char *argv[]) {
-  // print usage info if no arguments given
-  if (argc < 2) {
-    usage(argv[0]);
-    exit(-1);
+PetscErrorCode RDyDriverShouldUseAMR(PetscBool default_amr, PetscBool *use_amr) {
+  PetscFunctionBegin;
+  *use_amr = default_amr;
+  PetscCall(PetscOptionsGetBool(NULL, NULL, "-rdy_amr", use_amr, NULL));
+  if (!*use_amr) {
+    const char *amr_triggers[] = {"-refine_criterion", "-refine_box", "-refine_data_dir", "-refine_still_water", "-refine_allow_coarsening"};
+    for (size_t i = 0; i < sizeof(amr_triggers) / sizeof(amr_triggers[0]); ++i) {
+      PetscBool has_opt = PETSC_FALSE;
+      PetscCall(PetscOptionsHasName(NULL, NULL, amr_triggers[i], &has_opt));
+      if (has_opt) {
+        *use_amr = PETSC_TRUE;
+        break;
+      }
+    }
+  }
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+PetscErrorCode RDyDriverRunAMR(RDy rdy) {
+  PetscFunctionBegin;
+
+  MPI_Comm    comm = PETSC_COMM_WORLD;
+  PetscMPIInt myrank;
+  PetscCallMPI(MPI_Comm_rank(comm, &myrank));
+
+  // enable refinement. -refine_criterion jump marks cells by the water-surface
+  // jump of the solution instead of the box of MarkOwnedCellsForRefinement, so
+  // the mesh follows the solution; it has to be known before RDyEnableAMR.
+  //
+  // sum(h * area) is what the transfer promises to preserve: the area-weighted
+  // average reproduces it exactly and only the summation order changes, so the
+  // departure is machine precision (measured: at most 1.4e-14 relative over
+  // every case in this suite). Reporting it is not a check -- the number has to
+  // be held to something, or a transfer that loses mass passes on exit status.
+  //
+  // the lake-at-rest gate: still water on a bed that is not flat must survive
+  // every adapt, because the transfer carries the free surface and not the
+  // depth. Reported on either side of each adapt so that a departure made by
+  // the time stepping is distinguishable from one made by the adapt.
+  char      criterion[32]     = "box";
+  PetscBool refine_at_start   = PETSC_FALSE;
+  PetscBool allow_coarsening  = PETSC_FALSE;
+  PetscBool check_volume      = PETSC_FALSE;
+  PetscReal volume_tol        = 1e-11;
+  PetscReal box[4]            = {0.0, 1.0, 3.0, 4.0};
+  PetscInt  nbox              = 4;
+  PetscBool box_set           = PETSC_FALSE;
+  PetscReal box_speed         = 0.0;
+  PetscReal still_water       = 0.0;
+  PetscReal still_water_tol   = 1e-12;
+  PetscBool check_still_water = PETSC_FALSE;
+  PetscBool check_max_level   = PETSC_FALSE;
+  PetscBool report_balance    = PETSC_FALSE;
+  // the water a closed domain ends up holding is its initial water plus what
+  // its regional sources add, which a case can work out on paper -- so the
+  // same figure can be required of every rank count
+  PetscReal expected_volume       = 0.0;
+  PetscReal expected_volume_tol   = 1e-9;
+  PetscBool check_expected_volume = PETSC_FALSE;
+  PetscOptionsBegin(comm, NULL, "AMR driver options", "");
+  {
+    PetscCall(PetscOptionsString("-refine_criterion", "Refinement criterion (box or jump)", "", criterion, criterion, sizeof(criterion), NULL));
+    PetscCall(PetscOptionsBool("-refine_at_start", "Adapt to the initial condition before stepping (-refine_criterion jump only)", "",
+                               refine_at_start, &refine_at_start, NULL));
+    PetscCall(PetscOptionsBool("-refine_allow_coarsening", "Rebuild the mesh from the base mesh at every adapt to allow coarsening", "",
+                               allow_coarsening, &allow_coarsening, NULL));
+    PetscCall(PetscOptionsBool("-refine_check_volume", "Check water volume conservation across every adapt", "", check_volume, &check_volume, NULL));
+    PetscCall(
+        PetscOptionsReal("-refine_check_volume_tol", "Relative tolerance for water volume conservation check", "", volume_tol, &volume_tol, NULL));
+    PetscCall(PetscOptionsRealArray("-refine_box", "Box region x0,x1,y0,y1 marked by the box criterion", "", box, &nbox, &box_set));
+    PetscCall(PetscOptionsReal("-refine_box_speed", "Speed (m/s) to translate the refinement box along x", "", box_speed, &box_speed, NULL));
+    PetscCall(PetscOptionsReal("-refine_still_water", "Start from a lake at rest at elevation eta and check surface departure across adapts", "",
+                               still_water, &still_water, &check_still_water));
+    PetscCall(PetscOptionsReal("-refine_still_water_tol", "Relative tolerance for lake-at-rest surface departure check", "", still_water_tol,
+                               &still_water_tol, NULL));
+    PetscCall(PetscOptionsBool("-refine_check_max_level", "Report refinement depth after every adapt and fail past -rdy_amr_max_levels + 1", "",
+                               check_max_level, &check_max_level, NULL));
+    PetscCall(PetscOptionsBool("-refine_report_balance", "Report max and mean owned cells across ranks before and after every adapt", "",
+                               report_balance, &report_balance, NULL));
+    PetscCall(PetscOptionsReal("-refine_expect_water_volume", "Water volume (m^3) the run must end holding", "", expected_volume, &expected_volume,
+                               &check_expected_volume));
+    PetscCall(PetscOptionsReal("-refine_expect_water_volume_tol", "Relative tolerance for the final water volume", "", expected_volume_tol,
+                               &expected_volume_tol, NULL));
+  }
+  PetscOptionsEnd();
+  PetscCheck(!box_set || nbox == 4, comm, PETSC_ERR_USER, "-refine_box takes four values x0,x1,y0,y1, got %" PetscInt_FMT, nbox);
+
+  PetscBool by_jump;
+  PetscCall(PetscStrcmp(criterion, "jump", &by_jump));
+  if (!by_jump) {
+    PetscBool by_box;
+    PetscCall(PetscStrcmp(criterion, "box", &by_box));
+    PetscCheck(by_box, comm, PETSC_ERR_USER, "-refine_criterion must be 'box' or 'jump', got '%s'", criterion);
+  }
+  if (by_jump) {
+    PetscCall(RDyEnableAMRBySurfaceJump(rdy));  // the solution marks the cells
+  } else {
+    PetscCall(RDyEnableAMR(rdy));
   }
 
-  // initialize subsystems
-  PetscCall(RDyInit(argc, argv, help_str));
+  RefinementDataset refinement_dataset;
+  PetscCall(ParseRefinementDataOptions(&refinement_dataset));
 
-  PetscMPIInt myrank, commsize;
-  PetscCallMPI(MPI_Comm_rank(PETSC_COMM_WORLD, &myrank));
-  PetscCallMPI(MPI_Comm_size(PETSC_COMM_WORLD, &commsize));
+  if (check_still_water) {
+    PetscCall(SetStillWater(rdy, still_water));
+    if (still_water_tol == 0.0) still_water_tol = 1e-12;
+  }
 
-  if (strcmp(argv[1], "-help")) {  // if given a config file
+  // the refinement-limit gate: no cell may end up more than max_levels
+  // bisections below the base cell it descends from
+  PetscInt max_levels = 0;
+  if (check_max_level) PetscCall(RDyGetAMRMaxLevels(rdy, &max_levels));
 
-    // create rdycore and set it up with the given file
-    MPI_Comm comm = PETSC_COMM_WORLD;
-    RDy      rdy;
+  RDyTimeUnit time_unit;
+  PetscReal   time, prev_time;
+  PetscCall(RDyGetTimeUnit(rdy, &time_unit));
+  PetscCall(RDyGetTime(rdy, time_unit, &prev_time));
 
-    // set things up
-    PetscCall(RDyCreate(comm, argv[1], &rdy));
-    PetscCall(RDySetup(rdy));
+  if (refinement_dataset.is_defined) {
+    // determine the filename
+    PetscCall(DetermineDatasetFilename(&refinement_dataset.current_date, refinement_dataset.dir, refinement_dataset.file));
+    if (!myrank) printf("refinement filename: %s\n", refinement_dataset.file);
+    Vec global;
+    PetscCall(RDyReadAMRScalarGlobalVecLevel0FromBinary(rdy, refinement_dataset.file, &global));
 
-    // enable refinement. -refine_criterion jump marks cells by the water-surface
-    // jump of the solution instead of the box of MarkOwnedCellsForRefinement, so
-    // the mesh follows the solution; it has to be known before RDyEnableAMR.
-    //
-    // sum(h * area) is what the transfer promises to preserve: the area-weighted
-    // average reproduces it exactly and only the summation order changes, so the
-    // departure is machine precision (measured: at most 1.4e-14 relative over
-    // every case in this suite). Reporting it is not a check -- the number has to
-    // be held to something, or a transfer that loses mass passes on exit status.
-    //
-    // the lake-at-rest gate: still water on a bed that is not flat must survive
-    // every adapt, because the transfer carries the free surface and not the
-    // depth. Reported on either side of each adapt so that a departure made by
-    // the time stepping is distinguishable from one made by the adapt.
-    char      criterion[32]     = "box";
-    PetscBool refine_at_start   = PETSC_FALSE;
-    PetscBool allow_coarsening  = PETSC_FALSE;
-    PetscBool check_volume      = PETSC_FALSE;
-    PetscReal volume_tol        = 1e-11;
-    PetscReal box[4]            = {0.0, 1.0, 3.0, 4.0};
-    PetscInt  nbox              = 4;
-    PetscBool box_set           = PETSC_FALSE;
-    PetscReal box_speed         = 0.0;
-    PetscReal still_water       = 0.0;
-    PetscReal still_water_tol   = 1e-12;
-    PetscBool check_still_water = PETSC_FALSE;
-    PetscBool check_max_level   = PETSC_FALSE;
-    PetscBool report_balance    = PETSC_FALSE;
-    // the water a closed domain ends up holding is its initial water plus what
-    // its regional sources add, which a case can work out on paper -- so the
-    // same figure can be required of every rank count
-    PetscReal expected_volume       = 0.0;
-    PetscReal expected_volume_tol   = 1e-9;
-    PetscBool check_expected_volume = PETSC_FALSE;
-    PetscOptionsBegin(comm, NULL, "AMR driver options", "");
-    {
-      PetscCall(PetscOptionsString("-refine_criterion", "Refinement criterion (box or jump)", "", criterion, criterion, sizeof(criterion), NULL));
-      PetscCall(PetscOptionsBool("-refine_at_start", "Adapt to the initial condition before stepping (-refine_criterion jump only)", "",
-                                 refine_at_start, &refine_at_start, NULL));
-      PetscCall(PetscOptionsBool("-refine_allow_coarsening", "Rebuild the mesh from the base mesh at every adapt to allow coarsening", "",
-                                 allow_coarsening, &allow_coarsening, NULL));
-      PetscCall(
-          PetscOptionsBool("-refine_check_volume", "Check water volume conservation across every adapt", "", check_volume, &check_volume, NULL));
-      PetscCall(
-          PetscOptionsReal("-refine_check_volume_tol", "Relative tolerance for water volume conservation check", "", volume_tol, &volume_tol, NULL));
-      PetscCall(PetscOptionsRealArray("-refine_box", "Box region x0,x1,y0,y1 marked by the box criterion", "", box, &nbox, &box_set));
-      PetscCall(PetscOptionsReal("-refine_box_speed", "Speed (m/s) to translate the refinement box along x", "", box_speed, &box_speed, NULL));
-      PetscCall(PetscOptionsReal("-refine_still_water", "Start from a lake at rest at elevation eta and check surface departure across adapts", "",
-                                 still_water, &still_water, &check_still_water));
-      PetscCall(PetscOptionsReal("-refine_still_water_tol", "Relative tolerance for lake-at-rest surface departure check", "", still_water_tol,
-                                 &still_water_tol, NULL));
-      PetscCall(PetscOptionsBool("-refine_check_max_level", "Report refinement depth after every adapt and fail past -rdy_amr_max_levels + 1", "",
-                                 check_max_level, &check_max_level, NULL));
-      PetscCall(PetscOptionsBool("-refine_report_balance", "Report max and mean owned cells across ranks before and after every adapt", "",
-                                 report_balance, &report_balance, NULL));
-      PetscCall(PetscOptionsReal("-refine_expect_water_volume", "Water volume (m^3) the run must end holding", "", expected_volume, &expected_volume,
-                                 &check_expected_volume));
-      PetscCall(PetscOptionsReal("-refine_expect_water_volume_tol", "Relative tolerance for the final water volume", "", expected_volume_tol,
-                                 &expected_volume_tol, NULL));
-    }
-    PetscOptionsEnd();
-    PetscCheck(!box_set || nbox == 4, comm, PETSC_ERR_USER, "-refine_box takes four values x0,x1,y0,y1, got %" PetscInt_FMT, nbox);
+    PetscCall(MarkOwnedCellsForRefinementBasedOnDataset(rdy, global));
+    PetscCall(VecDestroy(&global));
+    PetscCall(RDyPerformAMR(rdy));
+  }
 
-    PetscBool by_jump;
-    PetscCall(PetscStrcmp(criterion, "jump", &by_jump));
-    if (!by_jump) {
-      PetscBool by_box;
-      PetscCall(PetscStrcmp(criterion, "box", &by_box));
-      PetscCheck(by_box, comm, PETSC_ERR_USER, "-refine_criterion must be 'box' or 'jump', got '%s'", criterion);
-    }
-    if (by_jump) {
-      PetscCall(RDyEnableAMRBySurfaceJump(rdy));  // the solution marks the cells
-    } else {
-      PetscCall(RDyEnableAMR(rdy));
-    }
+  if (refine_at_start && by_jump) {
+    PetscCall(RDyPerformAMR(rdy));
+    PetscInt ncells;
+    PetscCall(RDyGetNumGlobalCells(rdy, &ncells));
+    if (!myrank) printf("AMR: %" PetscInt_FMT " cells after adapting to the initial condition\n", ncells);
+    if (check_max_level) PetscCall(CheckRefinementLimit(rdy, max_levels));
+  }
 
-    RefinementDataset refinement_dataset;
-    PetscCall(ParseRefinementDataOptions(&refinement_dataset));
+  PetscCall(RDyAdvance(rdy));
 
-    if (check_still_water) {
-      PetscCall(SetStillWater(rdy, still_water));
-      if (still_water_tol == 0.0) still_water_tol = 1e-12;
-    }
+  PetscCall(RDyGetTime(rdy, time_unit, &time));
 
-    // the refinement-limit gate: no cell may end up more than max_levels
-    // bisections below the base cell it descends from
-    PetscInt max_levels = 0;
-    if (check_max_level) PetscCall(RDyGetAMRMaxLevels(rdy, &max_levels));
-
-    RDyTimeUnit time_unit;
-    PetscReal   time, prev_time;
-    PetscCall(RDyGetTimeUnit(rdy, &time_unit));
-    PetscCall(RDyGetTime(rdy, time_unit, &prev_time));
-
+  while (!RDyFinished(rdy)) {
     if (refinement_dataset.is_defined) {
-      // determine the filename
+      // increase the date
+      struct tm *current_date = &refinement_dataset.current_date;
+      current_date->tm_min++;
+      mktime(current_date);
+
       PetscCall(DetermineDatasetFilename(&refinement_dataset.current_date, refinement_dataset.dir, refinement_dataset.file));
       if (!myrank) printf("refinement filename: %s\n", refinement_dataset.file);
-      Vec global;
-      PetscCall(RDyReadAMRScalarGlobalVecLevel0FromBinary(rdy, refinement_dataset.file, &global));
+      Vec global_base, global_current;
+      PetscCall(RDyReadAMRScalarGlobalVecLevel0FromBinary(rdy, refinement_dataset.file, &global_base));
+      PetscCall(RDyMapAMRScalarGlobalVecLevel0ToCurrentLevel(rdy, global_base, &global_current));
+      PetscCall(MarkOwnedCellsForRefinementBasedOnDataset(rdy, global_current));
 
-      PetscCall(MarkOwnedCellsForRefinementBasedOnDataset(rdy, global));
-      PetscCall(VecDestroy(&global));
-      PetscCall(RDyPerformAMR(rdy));
+      PetscCall(VecDestroy(&global_base));
+      PetscCall(VecDestroy(&global_current));
+    } else if (by_jump) {
+      // nothing to do: RDyPerformAMR computes the indicator and marks the cells
+    } else {
+      PetscCall(RDyGetTime(rdy, time_unit, &time));
+      PetscCall(MarkOwnedCellsForRefinement(rdy, box, box_speed * time));
     }
 
-    if (refine_at_start && by_jump) {
-      PetscCall(RDyPerformAMR(rdy));
+    PetscReal volume_before = 0.0, volume_after = 0.0;
+    if (check_volume) PetscCall(RDyGetTotalWaterVolume(rdy, &volume_before));
+
+    PetscReal departure_before = 0.0, departure_after = 0.0;
+    if (check_still_water) PetscCall(StillWaterDeparture(rdy, still_water, &departure_before));
+
+    if (report_balance) PetscCall(ReportBalance(rdy, "before"));
+
+    PetscCall(RDyPerformAMR(rdy));
+
+    if (report_balance) PetscCall(ReportBalance(rdy, "after "));
+
+    if (check_still_water) {
+      PetscCall(StillWaterDeparture(rdy, still_water, &departure_after));
+      if (!myrank) {
+        printf("AMR: lake at rest departs by %.3e before the adapt, %.3e after\n", (double)departure_before, (double)departure_after);
+      }
+      PetscReal tol = still_water_tol * still_water;
+      PetscCheck(departure_before <= tol, comm, PETSC_ERR_NOT_CONVERGED,
+                 "the time stepping disturbed the lake at rest: %g > %g -- the scheme is not well balanced on this mesh, so the adapt cannot be "
+                 "judged",
+                 (double)departure_before, (double)tol);
+      PetscCheck(departure_after <= tol, comm, PETSC_ERR_NOT_CONVERGED, "the adapt disturbed the lake at rest: %g > %g", (double)departure_after,
+                 (double)tol);
+    }
+
+    {
       PetscInt ncells;
       PetscCall(RDyGetNumGlobalCells(rdy, &ncells));
-      if (!myrank) printf("AMR: %" PetscInt_FMT " cells after adapting to the initial condition\n", ncells);
-      if (check_max_level) PetscCall(CheckRefinementLimit(rdy, max_levels));
+      if (!myrank) printf("AMR: %" PetscInt_FMT " cells after adapt\n", ncells);
+    }
+
+    if (check_max_level) PetscCall(CheckRefinementLimit(rdy, max_levels));
+
+    if (check_volume) {
+      PetscCall(RDyGetTotalWaterVolume(rdy, &volume_after));
+      PetscReal rel = (volume_before != 0.0) ? PetscAbsReal(volume_after - volume_before) / volume_before : 0.0;
+      if (!myrank) printf("AMR: water volume %.15g -> %.15g m^3, relative change %.3e\n", (double)volume_before, (double)volume_after, (double)rel);
+      PetscCheck(volume_before > 0.0, comm, PETSC_ERR_NOT_CONVERGED,
+                 "the mesh held no water before the adapt, so conservation across it is not being tested");
+      PetscCheck(rel <= volume_tol, comm, PETSC_ERR_NOT_CONVERGED, "the adapt did not conserve water: %g > %g relative", (double)rel,
+                 (double)volume_tol);
     }
 
     PetscCall(RDyAdvance(rdy));
-
-    PetscCall(RDyGetTime(rdy, time_unit, &time));
-
-    while (!RDyFinished(rdy)) {
-      if (refinement_dataset.is_defined) {
-        // increase the date
-        struct tm *current_date = &refinement_dataset.current_date;
-        current_date->tm_min++;
-        mktime(current_date);
-
-        PetscCall(DetermineDatasetFilename(&refinement_dataset.current_date, refinement_dataset.dir, refinement_dataset.file));
-        if (!myrank) printf("refinement filename: %s\n", refinement_dataset.file);
-        Vec global_base, global_current;
-        PetscCall(RDyReadAMRScalarGlobalVecLevel0FromBinary(rdy, refinement_dataset.file, &global_base));
-        PetscCall(RDyMapAMRScalarGlobalVecLevel0ToCurrentLevel(rdy, global_base, &global_current));
-        PetscCall(MarkOwnedCellsForRefinementBasedOnDataset(rdy, global_current));
-
-        PetscCall(VecDestroy(&global_base));
-        PetscCall(VecDestroy(&global_current));
-      } else if (by_jump) {
-        // nothing to do: RDyPerformAMR computes the indicator and marks the cells
-      } else {
-        PetscCall(RDyGetTime(rdy, time_unit, &time));
-        PetscCall(MarkOwnedCellsForRefinement(rdy, box, box_speed * time));
-      }
-
-      PetscReal volume_before = 0.0, volume_after = 0.0;
-      if (check_volume) PetscCall(RDyGetTotalWaterVolume(rdy, &volume_before));
-
-      PetscReal departure_before = 0.0, departure_after = 0.0;
-      if (check_still_water) PetscCall(StillWaterDeparture(rdy, still_water, &departure_before));
-
-      if (report_balance) PetscCall(ReportBalance(rdy, "before"));
-
-      PetscCall(RDyPerformAMR(rdy));
-
-      if (report_balance) PetscCall(ReportBalance(rdy, "after "));
-
-      if (check_still_water) {
-        PetscCall(StillWaterDeparture(rdy, still_water, &departure_after));
-        if (!myrank) {
-          printf("AMR: lake at rest departs by %.3e before the adapt, %.3e after\n", (double)departure_before, (double)departure_after);
-        }
-        PetscReal tol = still_water_tol * still_water;
-        PetscCheck(departure_before <= tol, comm, PETSC_ERR_NOT_CONVERGED,
-                   "the time stepping disturbed the lake at rest: %g > %g -- the scheme is not well balanced on this mesh, so the adapt cannot be "
-                   "judged",
-                   (double)departure_before, (double)tol);
-        PetscCheck(departure_after <= tol, comm, PETSC_ERR_NOT_CONVERGED, "the adapt disturbed the lake at rest: %g > %g", (double)departure_after,
-                   (double)tol);
-      }
-
-      {
-        PetscInt ncells;
-        PetscCall(RDyGetNumGlobalCells(rdy, &ncells));
-        if (!myrank) printf("AMR: %" PetscInt_FMT " cells after adapt\n", ncells);
-      }
-
-      if (check_max_level) PetscCall(CheckRefinementLimit(rdy, max_levels));
-
-      if (check_volume) {
-        PetscCall(RDyGetTotalWaterVolume(rdy, &volume_after));
-        PetscReal rel = (volume_before != 0.0) ? PetscAbsReal(volume_after - volume_before) / volume_before : 0.0;
-        if (!myrank) printf("AMR: water volume %.15g -> %.15g m^3, relative change %.3e\n", (double)volume_before, (double)volume_after, (double)rel);
-        PetscCheck(volume_before > 0.0, comm, PETSC_ERR_NOT_CONVERGED,
-                   "the mesh held no water before the adapt, so conservation across it is not being tested");
-        PetscCheck(rel <= volume_tol, comm, PETSC_ERR_NOT_CONVERGED, "the adapt did not conserve water: %g > %g relative", (double)rel,
-                   (double)volume_tol);
-      }
-
-      PetscCall(RDyAdvance(rdy));
-    }
-
-    // What the domain should be holding when the run ends, on a closed domain
-    // whose only inflow is its regional sources. Asserting a number the case
-    // derives on paper, rather than comparing two runs, is what lets the same
-    // figure be required of every rank count.
-    if (check_expected_volume) {
-      PetscReal volume;
-      PetscCall(RDyGetTotalWaterVolume(rdy, &volume));
-      PetscReal rel = PetscAbsReal(volume - expected_volume) / expected_volume;
-      if (!myrank) printf("AMR: water volume %.15g m^3 at the end, expected %.15g\n", (double)volume, (double)expected_volume);
-      PetscCheck(rel <= expected_volume_tol, comm, PETSC_ERR_NOT_CONVERGED, "the run ended holding %g m^3 against the %g it should: %g > %g relative",
-                 (double)volume, (double)expected_volume, (double)rel, (double)expected_volume_tol);
-    }
-
-    PetscCall(RDyRunVerificationFromOptions(rdy));
-
-    PetscCall(RDyDestroy(&rdy));
   }
 
-  PetscCall(RDyFinalize());
-  return 0;
+  // What the domain should be holding when the run ends, on a closed domain
+  // whose only inflow is its regional sources. Asserting a number the case
+  // derives on paper, rather than comparing two runs, is what lets the same
+  // figure be required of every rank count.
+  if (check_expected_volume) {
+    PetscReal volume;
+    PetscCall(RDyGetTotalWaterVolume(rdy, &volume));
+    PetscReal rel = PetscAbsReal(volume - expected_volume) / expected_volume;
+    if (!myrank) printf("AMR: water volume %.15g m^3 at the end, expected %.15g\n", (double)volume, (double)expected_volume);
+    PetscCheck(rel <= expected_volume_tol, comm, PETSC_ERR_NOT_CONVERGED, "the run ended holding %g m^3 against the %g it should: %g > %g relative",
+               (double)volume, (double)expected_volume, (double)rel, (double)expected_volume_tol);
+  }
+
+  PetscCall(RDyRunVerificationFromOptions(rdy));
+  PetscFunctionReturn(PETSC_SUCCESS);
 }

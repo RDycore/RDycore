@@ -260,14 +260,15 @@ add_rdy_test(NAME amr_stoker_convergence
                      -stoker_conv_levels 1 -stoker_h_l1_tol 0.02 -stoker_shock_speed_tol 1e-3)
 
 # 2. Solution-driven AMR + coarsening on the Stoker Riemann problem (1 and 3
-#    ranks compared against the same golden .out file: verifies cell counts,
-#    state norms, Stoker L1 error 0.0144 m on 1184 cells, and shock speed).
+#    ranks compared against the same golden .out file, invoked via the unified
+#    `rdycore` driver: verifies cell counts, state norms, Stoker L1 error
+#    0.0153 m on 952 cells, and shock speed).
 foreach(np 1 3)
   add_rdy_test(NAME amr_channel_wave_verify_np_${np}
                OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/output/amr_channel_wave_verify.out
                RTOL 1e-10 ATOL 1e-12
                KEEP_REGEX "^(AMR: [0-9]+ cells|RDy |  )"
-               COMMAND ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${amr_c_driver} channel_wave_amr.yaml
+               COMMAND ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${rdycore_driver} channel_wave_amr.yaml
                        -options_left ${amr_jump_args} -refine_allow_coarsening
                        -rdy_summary -stoker_check 2,1,25
                        -stoker_h_l1_tol 0.016 -stoker_shock_speed_tol 1e-3)

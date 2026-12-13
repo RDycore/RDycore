@@ -1,6 +1,7 @@
-# C driver
+# C driver (unified forward and AMR driver)
 add_executable(rdycore_exe
   main.c
+  amr.c
 )
 set_target_properties(rdycore_exe PROPERTIES OUTPUT_NAME rdycore)
 target_link_libraries(rdycore_exe PRIVATE rdycore_c)
@@ -12,16 +13,20 @@ add_executable(rdycore_mms
 set_target_properties(rdycore_mms PROPERTIES OUTPUT_NAME rdycore_mms)
 target_link_libraries(rdycore_mms PRIVATE rdycore_c)
 
-# AMR C driver
+# AMR C driver (compatibility alias for rdycore with AMR enabled by default)
 add_executable(rdycore_amr
+  main.c
   amr.c
 )
+target_compile_definitions(rdycore_amr PRIVATE RDY_DRIVER_DEFAULT_AMR=1)
 set_target_properties(rdycore_amr PROPERTIES OUTPUT_NAME rdycore_amr)
 target_link_libraries(rdycore_amr PRIVATE rdycore_c)
 
 # adjoint sensitivity driver
 add_executable(rdycore_adjoint
   adjoint_test.c
+  adjoint_obs.c
+  adjoint_calibration.c
 )
 set_target_properties(rdycore_adjoint PROPERTIES OUTPUT_NAME rdycore_adjoint)
 target_link_libraries(rdycore_adjoint PRIVATE rdycore_c)
