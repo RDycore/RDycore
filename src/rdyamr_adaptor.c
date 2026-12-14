@@ -103,7 +103,10 @@ static PetscErrorCode ComputeSurfaceJumpIndicator(RDy rdy, Vec errVec) {
   RDyEdges *edges = &mesh->edges;
 
   PetscScalar *ind;
+  PetscReal   *ind_eta, *ind_q;
   PetscCall(PetscCalloc1(mesh->num_owned_cells, &ind));
+  PetscCall(PetscCalloc1(mesh->num_owned_cells, &ind_eta));
+  PetscCall(PetscCalloc1(mesh->num_owned_cells, &ind_q));
 
   // from the global solution rather than rdy->u_local, which is only filled
   // while the operator is being applied and is still zero before the first step
@@ -114,22 +117,45 @@ static PetscErrorCode ComputeSurfaceJumpIndicator(RDy rdy, Vec errVec) {
   const PetscScalar *u;
   PetscCall(VecGetArrayRead(locX, &u));
 
-  PetscInt ndof;
+  const PetscReal tiny_h = rdy->config.physics.flow.tiny_h;
+  PetscInt        ndof;
   PetscCall(VecGetBlockSize(rdy->u_global, &ndof));  // h, hu, hv, and any tracers
   for (PetscInt e = 0; e < mesh->num_internal_edges; ++e) {
     PetscInt edge_id = edges->internal_edge_ids[e];
     PetscInt l = edges->cell_ids[2 * edge_id], r = edges->cell_ids[2 * edge_id + 1];
     if (l < 0 || r < 0) continue;
 
-    PetscReal eta_l = PetscRealPart(u[ndof * l]) + cells->centroids[l].X[2];
-    PetscReal eta_r = PetscRealPart(u[ndof * r]) + cells->centroids[r].X[2];
-    PetscReal jump  = PetscAbsReal(eta_l - eta_r);
+    PetscReal h_l = PetscRealPart(u[ndof * l]);
+    PetscReal h_r = PetscRealPart(u[ndof * r]);
+    PetscReal z_l = cells->centroids[l].X[2];
+    PetscReal z_r = cells->centroids[r].X[2];
+
+    // Hydrostatic water-surface jump (Audusse et al. 2004; Berger et al. 2011):
+    // dry-dry faces carry only bed slope and produce zero jump; wet-dry faces
+    // produce max(0, eta_wet - z_dry), so still water resting against a sloping
+    // bank indicates nothing while an advancing wetting front is flagged.
+    PetscReal jump_eta = 0.0;
+    if (h_l > tiny_h && h_r > tiny_h) {
+      jump_eta = PetscAbsReal((h_l + z_l) - (h_r + z_r));
+    } else if (h_l > tiny_h) {
+      jump_eta = PetscMax(0.0, (h_l + z_l) - z_r);
+    } else if (h_r > tiny_h) {
+      jump_eta = PetscMax(0.0, (h_r + z_r) - z_l);
+    }
+
+    PetscReal jump_q = 0.0;
+    if (ndof >= 3 && (h_l > tiny_h || h_r > tiny_h)) {
+      PetscReal dqx = PetscRealPart(u[ndof * l + 1]) - PetscRealPart(u[ndof * r + 1]);
+      PetscReal dqy = PetscRealPart(u[ndof * l + 2]) - PetscRealPart(u[ndof * r + 2]);
+      jump_q        = PetscSqrtReal(dqx * dqx + dqy * dqy);
+    }
 
     for (PetscInt i = 0; i < 2; ++i) {
       PetscInt c = (i == 0) ? l : r;
       if (!cells->is_owned[c]) continue;
       PetscInt owned = cells->local_to_owned[c];
-      if (jump > PetscRealPart(ind[owned])) ind[owned] = jump;
+      if (jump_eta > ind_eta[owned]) ind_eta[owned] = jump_eta;
+      if (jump_q > ind_q[owned]) ind_q[owned] = jump_q;
     }
   }
   PetscCall(VecRestoreArrayRead(locX, &u));
@@ -144,8 +170,30 @@ static PetscErrorCode ComputeSurfaceJumpIndicator(RDy rdy, Vec errVec) {
   // well-balancedness benchmark. The default is the depth the scheme already
   // calls dry, seven orders below the jump across a dam and nine above roundoff.
   for (PetscInt o = 0; o < mesh->num_owned_cells; ++o) {
-    if (PetscRealPart(ind[o]) < rdy->amr.min_jump) ind[o] = 0.0;
+    if (ind_eta[o] < rdy->amr.min_jump) ind_eta[o] = 0.0;
+    if (ind_q[o] < rdy->amr.min_discharge_jump) ind_q[o] = 0.0;
   }
+
+  if (rdy->amr.indicator == RDY_AMR_INDICATOR_DISCHARGE) {
+    for (PetscInt o = 0; o < mesh->num_owned_cells; ++o) ind[o] = ind_q[o];
+  } else if (rdy->amr.indicator == RDY_AMR_INDICATOR_COMBINED) {
+    PetscReal local_max_eta = 0.0, local_max_q = 0.0, max_eta = 0.0, max_q = 0.0;
+    for (PetscInt o = 0; o < mesh->num_owned_cells; ++o) {
+      local_max_eta = PetscMax(local_max_eta, ind_eta[o]);
+      local_max_q   = PetscMax(local_max_q, ind_q[o]);
+    }
+    PetscCallMPI(MPI_Allreduce(&local_max_eta, &max_eta, 1, MPIU_REAL, MPI_MAX, rdy->comm));
+    PetscCallMPI(MPI_Allreduce(&local_max_q, &max_q, 1, MPIU_REAL, MPI_MAX, rdy->comm));
+    for (PetscInt o = 0; o < mesh->num_owned_cells; ++o) {
+      PetscReal e_norm = (max_eta > 0.0) ? (ind_eta[o] / max_eta) : 0.0;
+      PetscReal q_norm = (max_q > 0.0) ? (ind_q[o] / max_q) : 0.0;
+      ind[o]           = PetscMax(e_norm, q_norm);
+    }
+  } else {
+    for (PetscInt o = 0; o < mesh->num_owned_cells; ++o) ind[o] = ind_eta[o];
+  }
+  PetscCall(PetscFree(ind_eta));
+  PetscCall(PetscFree(ind_q));
 
   // a front crosses several cells between adapts, so refine a band ahead of it
   PetscCall(DilateIndicator(rdy, ind, rdy->amr.buffer_layers));

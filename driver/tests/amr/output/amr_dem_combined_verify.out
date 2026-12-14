@@ -1,0 +1,12 @@
+AMR: 880 cells after adapting to the initial condition
+AMR: 1156 cells after adapt
+AMR: 1140 cells after adapt
+AMR: 1068 cells after adapt
+AMR: 1060 cells after adapt
+AMR: 1104 cells after adapt
+AMR: 1080 cells after adapt
+AMR: 1040 cells after adapt
+RDy summary: step=2000 t=4 cells=1040 volume=150
+  h : L1=1.50000000e+02 L2=1.54479126e+01 Linf=2.23097997e+00
+  hu: L1=9.52156981e+01 L2=1.15103636e+01 Linf=1.76072705e+00
+  hv: L1=8.86325993e-01 L2=1.73551148e-01 Linf=1.31865417e-01

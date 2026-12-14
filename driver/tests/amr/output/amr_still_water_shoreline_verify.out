@@ -1,0 +1,18 @@
+AMR: lake at rest departs by 0.000e+00 before the adapt, 0.000e+00 after
+AMR: 1304 cells after adapt
+AMR: lake at rest departs by 0.000e+00 before the adapt, 0.000e+00 after
+AMR: 2320 cells after adapt
+AMR: lake at rest departs by 0.000e+00 before the adapt, 0.000e+00 after
+AMR: 2552 cells after adapt
+AMR: lake at rest departs by 0.000e+00 before the adapt, 0.000e+00 after
+AMR: 2552 cells after adapt
+AMR: lake at rest departs by 0.000e+00 before the adapt, 0.000e+00 after
+AMR: 2552 cells after adapt
+AMR: lake at rest departs by 0.000e+00 before the adapt, 0.000e+00 after
+AMR: 2552 cells after adapt
+AMR: lake at rest departs by 0.000e+00 before the adapt, 0.000e+00 after
+AMR: 2552 cells after adapt
+RDy summary: step=2000 t=4 cells=2552 volume=12.5
+  h : L1=1.25000000e+01 L2=2.04117341e+00 Linf=4.96666667e-01
+  hu: L1=7.80457697e-15 L2=1.77993606e-15 Linf=1.24966704e-15
+  hv: L1=6.02215987e-15 L2=1.58126159e-15 Linf=1.56277164e-15

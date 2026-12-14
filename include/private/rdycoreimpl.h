@@ -72,6 +72,19 @@ typedef struct {
   } observations;
 } RDyTimeSeriesData;
 
+typedef enum {
+  RDY_AMR_INDICATOR_JUMP = 0,
+  RDY_AMR_INDICATOR_DISCHARGE,
+  RDY_AMR_INDICATOR_COMBINED,
+} RDyAMRIndicatorType;
+
+typedef struct {
+  char      file[PETSC_MAX_PATH_LEN];
+  PetscInt  ncols, nrows;
+  PetscReal xlc, ylc, cellsize;
+  PetscReal *data;  // [nrows * ncols] elevation values (m), replicated on all ranks
+} RDyAMRDEM;
+
 typedef struct {
   // base mesh before any refinements
   DM dm_base;
@@ -109,10 +122,21 @@ typedef struct {
   // can land at max_levels + 1.
   PetscInt max_levels;
 
-  // surface-jump indicator floor (m) and dilation layers, from
-  // -rdy_amr_min_jump and -rdy_amr_buffer_layers
-  PetscReal min_jump;
-  PetscInt  buffer_layers;
+  // surface-jump indicator floor (m), discharge-jump floor (m^2/s), indicator
+  // type, and dilation layers, from -rdy_amr_min_jump,
+  // -rdy_amr_min_discharge_jump, -rdy_amr_indicator, and -rdy_amr_buffer_layers
+  PetscReal           min_jump;
+  PetscReal           min_discharge_jump;
+  RDyAMRIndicatorType indicator;
+  PetscInt            buffer_layers;
+
+  // when set (-rdy_amr_conserve_shoreline_volume), enforces exact per-base-cell
+  // water volume conservation across wet/dry shorelines as well as DEM updates
+  PetscBool conserve_shoreline_volume;
+
+  // optional DEM raster used to set vertex and centroid z on adapted meshes
+  // (-rdy_amr_dem_file)
+  RDyAMRDEM dem;
 
   // when set, each adapt rebuilds the mesh from dm_base instead of refining
   // the current one, so regions the indicator no longer marks come back coarse

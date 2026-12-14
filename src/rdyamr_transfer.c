@@ -218,7 +218,10 @@ PetscErrorCode RDyAMRPackCellsByBaseCell(RDyMesh *mesh, DM dm_base, Mat base_to_
         slot[1 + 2 * v]     = x[v];
         slot[1 + 2 * v + 1] = y[v];
       }
-      for (PetscInt d = 0; d < ndof; ++d) slot[1 + 2 * RDY_AMR_PACK_MAX_V + d] = u[ndof * c + d];
+      PetscReal eta_c                  = PetscRealPart(u[ndof * c]);
+      PetscReal h_c                    = (eta_c > 0.5 * PETSC_MIN_REAL) ? PetscMax(0.0, eta_c - mesh->cells.centroids[c].X[2]) : 0.0;
+      slot[1 + 2 * RDY_AMR_PACK_MAX_V] = h_c * mesh->cells.areas[c];
+      for (PetscInt d = 0; d < ndof; ++d) slot[2 + 2 * RDY_AMR_PACK_MAX_V + d] = u[ndof * c + d];
     }
   }
   PetscCall(VecRestoreArrayRead(u_local, &u));
@@ -241,7 +244,7 @@ PetscErrorCode RDyAMRPackCellsByBaseCell(RDyMesh *mesh, DM dm_base, Mat base_to_
 /// @param [in] packed      the packed old cells
 /// @param [out] u_new      the solution on the new mesh, by local cell
 PetscErrorCode RDyAMRTransferFromPacked(RDyMesh *new_mesh, DM dm_base, Mat base_to_new, PetscInt ndof, PetscSection sec, const PetscScalar *packed,
-                                        Vec u_new) {
+                                        PetscBool conserve_volume, Vec u_new) {
   PetscFunctionBegin;
 
   PetscInt cStart, cEnd;
@@ -262,6 +265,12 @@ PetscErrorCode RDyAMRTransferFromPacked(RDyMesh *new_mesh, DM dm_base, Mat base_
     PetscCall(PetscSectionGetDof(sec, b + cStart, &dof));
     const PetscInt nold = dof / stride;
 
+    PetscReal v_old = 0.0;
+    for (PetscInt io = 0; io < nold; ++io) {
+      const PetscScalar *slot = packed + off + io * stride;
+      v_old += PetscRealPart(slot[1 + 2 * RDY_AMR_PACK_MAX_V]);
+    }
+
     for (PetscInt in = new_start[b]; in < new_start[b + 1]; ++in) {
       PetscInt  n = new_cells[in];
       PetscReal nx[MAX_CLIP_VERTICES], ny[MAX_CLIP_VERTICES];
@@ -272,11 +281,14 @@ PetscErrorCode RDyAMRTransferFromPacked(RDyMesh *new_mesh, DM dm_base, Mat base_
       // cell and would scale every weight by the tilt
       PetscReal new_area = 0.5 * PetscAbsReal(Shoelace2(nx, ny, nn));
       PetscReal covered  = 0.0;
+      PetscReal wet_area = 0.0;
+      PetscReal eta_sum  = 0.0;
 
       for (PetscInt d = 0; d < ndof; ++d) un[ndof * n + d] = 0.0;
 
       for (PetscInt io = 0; io < nold; ++io) {
-        const PetscScalar *slot = packed + off + io * stride;
+        const PetscScalar *slot   = packed + off + io * stride;
+        const PetscScalar *slot_u = slot + 2 + 2 * RDY_AMR_PACK_MAX_V;
         PetscReal          ox[MAX_CLIP_VERTICES], oy[MAX_CLIP_VERTICES];
         PetscInt           no = (PetscInt)PetscRealPart(slot[0]);
         for (PetscInt v = 0; v < no; ++v) {
@@ -287,12 +299,92 @@ PetscErrorCode RDyAMRTransferFromPacked(RDyMesh *new_mesh, DM dm_base, Mat base_
         PetscCall(ConvexIntersectionArea(nx, ny, nn, ox, oy, no, &area));
         if (area <= 0.0) continue;
         covered += area;
-        for (PetscInt d = 0; d < ndof; ++d) un[ndof * n + d] += (area / new_area) * slot[1 + 2 * RDY_AMR_PACK_MAX_V + d];
+        // Berger, George, LeVeque & Mandli (2011): only wet old cells contribute
+        // a free surface eta = h + z; dry cells hold no water surface and must
+        // not encode their bed elevation into the interpolated water level.
+        PetscReal eta_o = PetscRealPart(slot_u[0]);
+        if (eta_o > 0.5 * PETSC_MIN_REAL) {
+          eta_sum += area * eta_o;
+          wet_area += area;
+        }
+        for (PetscInt d = 1; d < ndof; ++d) un[ndof * n + d] += (area / new_area) * slot_u[d];
       }
+
+      un[ndof * n] = (wet_area > 0.0) ? (eta_sum / wet_area) : PETSC_MIN_REAL;
 
       PetscCheck(PetscAbsReal(covered - new_area) <= 1e-10 * new_area, PETSC_COMM_SELF, PETSC_ERR_PLIB,
                  "cell %" PetscInt_FMT " of the new mesh is %g%% covered by the old mesh; the two are not triangulations of the same base cell", n,
                  (double)(100.0 * covered / new_area));
+    }
+
+    if (conserve_volume && new_start[b + 1] > new_start[b]) {
+      if (v_old <= 0.0) {
+        for (PetscInt in = new_start[b]; in < new_start[b + 1]; ++in) un[ndof * new_cells[in]] = PETSC_MIN_REAL;
+      } else {
+        // Additive water-level shift delta_eta across the wet descendants of
+        // base cell b (Berger et al. 2011; Popinet 2011) so that sum(h * area)
+        // equals v_old while keeping a flat free surface flat within b.
+        PetscInt n_wet = 0;
+        for (PetscInt in = new_start[b]; in < new_start[b + 1]; ++in) {
+          PetscInt  n   = new_cells[in];
+          PetscReal eta = PetscRealPart(un[ndof * n]);
+          PetscReal z   = new_mesh->cells.centroids[n].X[2];
+          if (eta > 0.5 * PETSC_MIN_REAL && eta > z) {
+            un[ndof * n] = eta - z;  // provisional depth h_n^* > 0
+            ++n_wet;
+          } else {
+            un[ndof * n] = 0.0;
+          }
+        }
+        if (n_wet == 0) {
+          // All children rose above the provisional surface; place water in the
+          // lowest-elevation child of b.
+          PetscInt  n_low = new_cells[new_start[b]];
+          PetscReal z_low = new_mesh->cells.centroids[n_low].X[2];
+          for (PetscInt in = new_start[b] + 1; in < new_start[b + 1]; ++in) {
+            PetscInt n = new_cells[in];
+            if (new_mesh->cells.centroids[n].X[2] < z_low) {
+              z_low = new_mesh->cells.centroids[n].X[2];
+              n_low = n;
+            }
+          }
+          un[ndof * n_low] = v_old / new_mesh->cells.areas[n_low];
+        } else {
+          for (PetscInt iter = 0; iter < 8; ++iter) {
+            PetscReal v_cur = 0.0, a_wet = 0.0;
+            for (PetscInt in = new_start[b]; in < new_start[b + 1]; ++in) {
+              PetscInt  n = new_cells[in];
+              PetscReal h = PetscRealPart(un[ndof * n]);
+              if (h > 0.0) {
+                v_cur += h * new_mesh->cells.areas[n];
+                a_wet += new_mesh->cells.areas[n];
+              }
+            }
+            if (a_wet <= 0.0 || PetscAbsReal(v_old - v_cur) <= 1e-15 * v_old) break;
+            PetscReal delta   = (v_old - v_cur) / a_wet;
+            PetscBool clamped = PETSC_FALSE;
+            for (PetscInt in = new_start[b]; in < new_start[b + 1]; ++in) {
+              PetscInt  n = new_cells[in];
+              PetscReal h = PetscRealPart(un[ndof * n]);
+              if (h > 0.0) {
+                if (h + delta <= 0.0) {
+                  un[ndof * n] = 0.0;
+                  clamped      = PETSC_TRUE;
+                } else {
+                  un[ndof * n] = h + delta;
+                }
+              }
+            }
+            if (!clamped) break;
+          }
+        }
+        // Convert adjusted depths back to surface elevation for SurfaceToDepth()
+        for (PetscInt in = new_start[b]; in < new_start[b + 1]; ++in) {
+          PetscInt  n  = new_cells[in];
+          PetscReal h  = PetscRealPart(un[ndof * n]);
+          un[ndof * n] = (h > 0.0) ? (h + new_mesh->cells.centroids[n].X[2]) : PETSC_MIN_REAL;
+        }
+      }
     }
   }
 

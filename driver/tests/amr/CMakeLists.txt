@@ -42,6 +42,7 @@ file(COPY
      ${CMAKE_CURRENT_SOURCE_DIR}/still_water_dem.yaml
      ${CMAKE_CURRENT_SOURCE_DIR}/graded_wave_amr.yaml
      ${CMAKE_CURRENT_SOURCE_DIR}/channel_source_amr.yaml
+     ${MESH_DIR}/channel_bump_dem.bin
      ${MESH_DIR}/patch_100x4_tri.msh
      ${MESH_DIR}/channel_100x4_tri.msh
      ${MESH_DIR}/planar_dam_20x10_tri.msh
@@ -296,5 +297,41 @@ foreach(np 1 3)
                COMMAND ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${amr_c_driver} channel_wave_amr_arkimex.yaml
                        -options_left ${amr_jump_args} -refine_allow_coarsening
                        -ts_adapt_type none -snes_rtol 1e-12 -snes_atol 1e-50 -ksp_rtol 1e-12
+                       -rdy_summary)
+endforeach()
+
+# 5. Partially dry lake at rest (shoreline at x = 25 m, z = 0.5 m) with a
+#    refinement box sweeping across the shoreline and onto dry land (1 and 3
+#    ranks): verifies Berger et al. (2011) wet-only surface transfer (zero
+#    spurious water manufacturing on dry ground, zero surface departure, and
+#    machine-precision volume conservation across all 7 adapts).
+foreach(np 1 3)
+  add_rdy_test(NAME amr_still_water_shoreline_verify_np_${np}
+               OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/output/amr_still_water_shoreline_verify.out
+               RTOL 1e-10 ATOL 1e-12
+               KEEP_REGEX "^(AMR: (lake|[0-9]+ cells)|RDy |  )"
+               COMMAND ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${rdycore_driver} still_water_ramp.yaml
+                       -options_left -dm_plex_gmsh_spacedim 3
+                       -refine_box 0,10,-1,3 -refine_box_speed 10
+                       -refine_allow_coarsening -refine_still_water 0.5
+                       -refine_check_volume -rdy_summary)
+  add_test(amr_still_water_shoreline_jump_does_not_refine_c_np_${np}
+           ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${amr_c_driver} still_water_ramp.yaml
+           -options_left -dm_plex_gmsh_spacedim 3 ${amr_jump_args}
+           -refine_still_water 0.5 -refine_check_volume -refine_expect_cells 800)
+endforeach()
+
+# 6. Nonlinear DEM bed-elevation snapping (-rdy_amr_dem_file) + composite
+#    (surface jump + discharge jump) AMR indicator (-rdy_amr_indicator combined)
+#    with Berger et al. (2011) / Popinet (2011) additive water-level volume
+#    conservation across mesh adaptations (1 and 3 ranks).
+foreach(np 1 3)
+  add_rdy_test(NAME amr_dem_combined_verify_np_${np}
+               OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/output/amr_dem_combined_verify.out
+               RTOL 1e-10 ATOL 1e-12
+               KEEP_REGEX "^(AMR: [0-9]+ cells|RDy |  )"
+               COMMAND ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${rdycore_driver} channel_wave_amr.yaml
+                       -options_left ${amr_jump_args} -refine_allow_coarsening
+                       -rdy_amr_dem_file channel_bump_dem.bin -rdy_amr_indicator combined
                        -rdy_summary)
 endforeach()

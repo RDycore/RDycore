@@ -574,7 +574,7 @@ PetscErrorCode InitMaterialProperties(RDy rdy) {
 
   // set the properties on the operator
   OperatorData material_properties;
-  PetscCall(GetOperatorDomainMaterialProperties(rdy->operator, & material_properties));
+  PetscCall(GetOperatorDomainMaterialProperties(rdy->operator, &material_properties));
   for (PetscInt i = 0; i < rdy->mesh.num_cells; ++i) {
     if (rdy->mesh.cells.is_owned[i]) {
       PetscInt owned_cell = rdy->mesh.cells.local_to_owned[i];
@@ -583,7 +583,7 @@ PetscErrorCode InitMaterialProperties(RDy rdy) {
       }
     }
   }
-  PetscCall(RestoreOperatorDomainMaterialProperties(rdy->operator, & material_properties));
+  PetscCall(RestoreOperatorDomainMaterialProperties(rdy->operator, &material_properties));
   for (PetscInt p = 0; p < NUM_MATERIAL_PROPERTIES; ++p) {
     PetscCall(PetscFree(material_property_values[p]));
   }
@@ -1433,6 +1433,7 @@ PetscErrorCode RDySetupMeshObjects(RDy rdy) {
     if (rdy->amr.BaseToCurrentMat1Dof) PetscCall(RDyAMROverrideCellElevationFromBase(rdy));
     else PetscCall(OverrideCellElevation(rdy));
   }
+  PetscCall(RDyAMRSnapToDEM(rdy));
 
   RDyLogDebug(rdy, "Initializing regions...");
   // the regions are read off the mesh's own "Cell Sets" label, so they are

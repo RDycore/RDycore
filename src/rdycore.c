@@ -280,6 +280,7 @@ PetscErrorCode RDyDestroy(RDy *rdy) {
   // allocated by RDyEnableAMR, so they outlive an AMR run that never adapted
   PetscCall(PetscFree((*rdy)->amr.base_level));
   PetscCall(PetscFree((*rdy)->amr.base_cell_area));
+  PetscCall(PetscFree((*rdy)->amr.dem.data));
 
   // the base DMs are referenced from RDyEnableAMR, whether or not an adapt
   // ever happened

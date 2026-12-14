@@ -222,29 +222,153 @@ PetscErrorCode RDyAMRBuildInterpolationMatrices(DM dm, DM dmAdapt, const PetscIn
 static PetscErrorCode MatMatMultReplace(Mat *, Mat *);
 
 /// @brief Replaces the depth in a local solution vector with the free surface
-///        h + z, so that an interpolation between two meshes carries a quantity
-///        the bed does not enter. Component 0 of each cell block is the depth.
+///        h + z on wet cells, and PETSC_MIN_REAL on dry cells (Berger et al.
+///        2011), so that an interpolation between two meshes carries a quantity
+///        the bed does not enter and dry cells never encode their bed as water.
 static PetscErrorCode DepthToSurface(RDyMesh *mesh, const PetscInt ndof, Vec u_local) {
   PetscFunctionBeginUser;
   PetscScalar *u;
   PetscCall(VecGetArray(u_local, &u));
-  for (PetscInt c = 0; c < mesh->num_cells; ++c) u[ndof * c] += mesh->cells.centroids[c].X[2];
+  for (PetscInt c = 0; c < mesh->num_cells; ++c) {
+    if (PetscRealPart(u[ndof * c]) > 0.0) {
+      u[ndof * c] += mesh->cells.centroids[c].X[2];
+    } else {
+      u[ndof * c] = PETSC_MIN_REAL;
+    }
+  }
   PetscCall(VecRestoreArray(u_local, &u));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
 /// @brief The inverse of DepthToSurface() on the mesh the solution has landed
-///        on. The clamp only bites where the transferred surface falls below
-///        the new bed, which is a dry cell; there it adds water, so a transfer
-///        that crosses a shoreline is not conservative.
+///        on. Cells with the dry sentinel stay strictly dry (h = 0).
 static PetscErrorCode SurfaceToDepth(RDyMesh *mesh, const PetscInt ndof, Vec u_local) {
   PetscFunctionBeginUser;
   PetscScalar *u;
   PetscCall(VecGetArray(u_local, &u));
   for (PetscInt c = 0; c < mesh->num_cells; ++c) {
-    u[ndof * c] = PetscMax(PetscRealPart(u[ndof * c]) - mesh->cells.centroids[c].X[2], 0.0);
+    PetscReal eta = PetscRealPart(u[ndof * c]);
+    if (eta <= 0.5 * PETSC_MIN_REAL) {
+      u[ndof * c] = 0.0;
+    } else {
+      u[ndof * c] = PetscMax(eta - mesh->cells.centroids[c].X[2], 0.0);
+    }
   }
   PetscCall(VecRestoreArray(u_local, &u));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+/// @brief Loads a regular raster DEM from a PETSc binary file:
+///        5 PetscScalars [ncols, nrows, xlc, ylc, cellsize] followed by
+///        nrows * ncols elevation values (row-major from ylc).
+static PetscErrorCode RDyAMRLoadDEM(RDy rdy, const char *filename) {
+  PetscFunctionBeginUser;
+  if (!filename || !filename[0]) PetscFunctionReturn(PETSC_SUCCESS);
+  if (rdy->amr.dem.data && !strcmp(rdy->amr.dem.file, filename)) PetscFunctionReturn(PETSC_SUCCESS);
+
+  int         fd;
+  PetscScalar header[5];
+  PetscCall(PetscBinaryOpen(filename, FILE_MODE_READ, &fd));
+  PetscCall(PetscBinarySynchronizedRead(rdy->comm, fd, header, 5, NULL, PETSC_SCALAR));
+  rdy->amr.dem.ncols    = (PetscInt)PetscFloorReal(PetscRealPart(header[0]) + 0.5);
+  rdy->amr.dem.nrows    = (PetscInt)PetscFloorReal(PetscRealPart(header[1]) + 0.5);
+  rdy->amr.dem.xlc      = PetscRealPart(header[2]);
+  rdy->amr.dem.ylc      = PetscRealPart(header[3]);
+  rdy->amr.dem.cellsize = PetscRealPart(header[4]);
+  PetscCheck(rdy->amr.dem.ncols >= 2 && rdy->amr.dem.nrows >= 2 && rdy->amr.dem.cellsize > 0.0, rdy->comm, PETSC_ERR_ARG_WRONG,
+             "Invalid DEM header in %s: ncols=%" PetscInt_FMT " nrows=%" PetscInt_FMT " cellsize=%g", filename, rdy->amr.dem.ncols,
+             rdy->amr.dem.nrows, (double)rdy->amr.dem.cellsize);
+
+  PetscInt     nvals = rdy->amr.dem.ncols * rdy->amr.dem.nrows;
+  PetscScalar *buf;
+  PetscCall(PetscMalloc1(nvals, &buf));
+  PetscCall(PetscBinarySynchronizedRead(rdy->comm, fd, buf, nvals, NULL, PETSC_SCALAR));
+  PetscCall(PetscBinaryClose(fd));
+
+  PetscCall(PetscFree(rdy->amr.dem.data));
+  PetscCall(PetscMalloc1(nvals, &rdy->amr.dem.data));
+  for (PetscInt i = 0; i < nvals; ++i) rdy->amr.dem.data[i] = PetscRealPart(buf[i]);
+  PetscCall(PetscFree(buf));
+  PetscCall(PetscStrncpy(rdy->amr.dem.file, filename, sizeof(rdy->amr.dem.file)));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+static inline PetscReal SampleDEMBilinear(const RDyAMRDEM *dem, PetscReal x, PetscReal y) {
+  PetscReal gx  = (x - dem->xlc) / dem->cellsize;
+  PetscReal gy  = (y - dem->ylc) / dem->cellsize;
+  gx            = PetscClipInterval(gx, 0.0, (PetscReal)(dem->ncols - 1));
+  gy            = PetscClipInterval(gy, 0.0, (PetscReal)(dem->nrows - 1));
+  PetscInt  i0  = PetscMin((PetscInt)PetscFloorReal(gx), dem->ncols - 2);
+  PetscInt  j0  = PetscMin((PetscInt)PetscFloorReal(gy), dem->nrows - 2);
+  PetscReal sx  = gx - (PetscReal)i0;
+  PetscReal sy  = gy - (PetscReal)j0;
+  PetscReal z00 = dem->data[j0 * dem->ncols + i0];
+  PetscReal z10 = dem->data[j0 * dem->ncols + i0 + 1];
+  PetscReal z01 = dem->data[(j0 + 1) * dem->ncols + i0];
+  PetscReal z11 = dem->data[(j0 + 1) * dem->ncols + i0 + 1];
+  return (1.0 - sx) * (1.0 - sy) * z00 + sx * (1.0 - sy) * z10 + (1.0 - sx) * sy * z01 + sx * sy * z11;
+}
+
+/// @brief Snaps vertex, edge-centroid, and cell-centroid elevations and cell
+///        bed slopes (dz_dx, dz_dy) on the current mesh to the DEM raster
+///        loaded by -rdy_amr_dem_file.
+PetscErrorCode RDyAMRSnapToDEM(RDy rdy) {
+  PetscFunctionBeginUser;
+  if (!rdy->amr.dem.data) {
+    char      dem_file[PETSC_MAX_PATH_LEN] = "";
+    PetscBool flg                          = PETSC_FALSE;
+    PetscCall(PetscOptionsGetString(NULL, NULL, "-rdy_amr_dem_file", dem_file, sizeof(dem_file), &flg));
+    if (flg && dem_file[0]) PetscCall(RDyAMRLoadDEM(rdy, dem_file));
+  }
+  if (!rdy->amr.dem.data) PetscFunctionReturn(PETSC_SUCCESS);
+
+  RDyMesh     *mesh     = &rdy->mesh;
+  RDyVertices *vertices = &mesh->vertices;
+  RDyEdges    *edges    = &mesh->edges;
+  RDyCells    *cells    = &mesh->cells;
+
+  for (PetscInt v = 0; v < mesh->num_vertices; ++v) {
+    vertices->points[v].X[2] = SampleDEMBilinear(&rdy->amr.dem, vertices->points[v].X[0], vertices->points[v].X[1]);
+  }
+  for (PetscInt e = 0; e < mesh->num_edges; ++e) {
+    PetscInt v0 = edges->vertex_ids[2 * e];
+    PetscInt v1 = edges->vertex_ids[2 * e + 1];
+    if (v0 >= 0 && v1 >= 0) {
+      edges->centroids[e].X[2] = 0.5 * (vertices->points[v0].X[2] + vertices->points[v1].X[2]);
+    }
+  }
+  for (PetscInt c = 0; c < mesh->num_cells; ++c) {
+    PetscInt  nv   = cells->num_vertices[c];
+    PetscInt  voff = cells->vertex_offsets[c];
+    PetscReal zsum = 0.0;
+    for (PetscInt k = 0; k < nv; ++k) {
+      PetscInt vid = cells->vertex_ids[voff + k];
+      zsum += vertices->points[vid].X[2];
+    }
+    cells->centroids[c].X[2] = (nv > 0) ? (zsum / (PetscReal)nv) : 0.0;
+
+    if (nv == 3) {
+      PetscInt  v0 = cells->vertex_ids[voff + 0];
+      PetscInt  v1 = cells->vertex_ids[voff + 1];
+      PetscInt  v2 = cells->vertex_ids[voff + 2];
+      PetscReal x0 = vertices->points[v0].X[0], y0 = vertices->points[v0].X[1], z0 = vertices->points[v0].X[2];
+      PetscReal x1 = vertices->points[v1].X[0], y1 = vertices->points[v1].X[1], z1 = vertices->points[v1].X[2];
+      PetscReal x2 = vertices->points[v2].X[0], y2 = vertices->points[v2].X[1], z2 = vertices->points[v2].X[2];
+      if ((y1 - y0) * (x2 - x1) - (y2 - y1) * (x1 - x0) >= 0.0) {
+        PetscReal tx = x1, ty = y1, tz = z1;
+        x1 = x2;
+        y1 = y2;
+        z1 = z2;
+        x2 = tx;
+        y2 = ty;
+        z2 = tz;
+      }
+      PetscReal den_x = (y2 - y0) * (x1 - x0) - (y1 - y0) * (x2 - x0);
+      PetscReal den_y = (x2 - x0) * (y1 - y0) - (x1 - x0) * (y2 - y0);
+      cells->dz_dx[c] = (PetscAbsReal(den_x) > 1e-30) ? (((y2 - y0) * (z1 - z0) - (y1 - y0) * (z2 - z0)) / den_x) : 0.0;
+      cells->dz_dy[c] = (PetscAbsReal(den_y) > 1e-30) ? (((x2 - x0) * (z1 - z0) - (x1 - x0) * (z2 - z0)) / den_y) : 0.0;
+    }
+  }
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -321,6 +445,32 @@ static PetscErrorCode UpdateBaseLevels(RDy rdy, PetscInt max_levels) {
     PetscInt base;
     PetscCall(RDyAMRBaseCellOfLocalCell(rdy, c, &base));
     if (base >= 0) base_marked[base] = PETSC_TRUE;
+  }
+
+  // F2: reduce base_marked across the base mesh's point SF so two ranks sharing
+  // a base cell in their overlap agree on its target level.
+  {
+    DM      dm_base = rdy->amr.dm_base ? rdy->amr.dm_base : rdy->dm;
+    PetscSF sf_base = NULL;
+    PetscCall(DMGetPointSF(dm_base, &sf_base));
+    if (sf_base) {
+      PetscInt nroots;
+      PetscCall(PetscSFGetGraph(sf_base, &nroots, NULL, NULL, NULL));
+      if (nroots >= 0) {
+        PetscInt pStart, pEnd, cStart, cEnd;
+        PetscCall(DMPlexGetChart(dm_base, &pStart, &pEnd));
+        PetscCall(DMPlexGetHeightStratum(dm_base, 0, &cStart, &cEnd));
+        PetscBool *pt_marked;
+        PetscCall(PetscCalloc1(pEnd - pStart, &pt_marked));
+        for (PetscInt b = 0; b < nbase; ++b) pt_marked[cStart - pStart + b] = base_marked[b];
+        PetscCall(PetscSFReduceBegin(sf_base, MPI_C_BOOL, pt_marked, pt_marked, MPI_LOR));
+        PetscCall(PetscSFReduceEnd(sf_base, MPI_C_BOOL, pt_marked, pt_marked, MPI_LOR));
+        PetscCall(PetscSFBcastBegin(sf_base, MPI_C_BOOL, pt_marked, pt_marked, MPI_LOR));
+        PetscCall(PetscSFBcastEnd(sf_base, MPI_C_BOOL, pt_marked, pt_marked, MPI_LOR));
+        for (PetscInt b = 0; b < nbase; ++b) base_marked[b] = pt_marked[cStart - pStart + b];
+        PetscCall(PetscFree(pt_marked));
+      }
+    }
   }
 
   for (PetscInt b = 0; b < nbase; ++b) {
@@ -464,23 +614,41 @@ PetscErrorCode RDyEnableAMR(RDy rdy) {
   // refinement of the mesh in hand never touches the base mesh, so there is
   // nothing to repartition. -rdy_amr_balance 0 turns it off, which is what
   // the gate that compares a balanced run against an unbalanced one uses.
-  PetscBool balance_set  = PETSC_FALSE;
-  rdy->amr.balance       = PETSC_TRUE;
-  rdy->amr.max_levels    = 3;
-  rdy->amr.min_jump      = rdy->config.physics.flow.tiny_h;
-  rdy->amr.buffer_layers = 2;
+  PetscBool   balance_set                  = PETSC_FALSE;
+  const char *indicator_names[]            = {"jump", "discharge", "combined", "RDyAMRIndicatorType", "RDY_AMR_INDICATOR_", NULL};
+  char        dem_file[PETSC_MAX_PATH_LEN] = "";
+  PetscBool   dem_set                      = PETSC_FALSE;
+  rdy->amr.balance                         = PETSC_TRUE;
+  rdy->amr.max_levels                      = 3;
+  rdy->amr.min_jump                        = rdy->config.physics.flow.tiny_h;
+  rdy->amr.min_discharge_jump              = rdy->config.physics.flow.tiny_h;
+  rdy->amr.indicator                       = RDY_AMR_INDICATOR_JUMP;
+  rdy->amr.buffer_layers                   = 2;
   PetscOptionsBegin(rdy->comm, "rdy_amr_", "RDycore AMR options", "");
   {
     PetscCall(
         PetscOptionsBool("-balance", "Repartition the base mesh at each rebuild", "RDyEnableAMR", rdy->amr.balance, &rdy->amr.balance, &balance_set));
     PetscCall(PetscOptionsInt("-max_levels", "Deepest refinement level a cell may be marked at against its base cell", "RDyEnableAMR",
                               rdy->amr.max_levels, &rdy->amr.max_levels, NULL));
+    PetscCall(PetscOptionsEnum("-indicator", "Solution-driven AMR indicator type (jump, discharge, combined)", "RDyEnableAMR", indicator_names,
+                               (PetscEnum)rdy->amr.indicator, (PetscEnum *)&rdy->amr.indicator, NULL));
     PetscCall(PetscOptionsReal("-min_jump", "Minimum water-surface jump to mark a cell for refinement (m)", "RDyEnableAMR", rdy->amr.min_jump,
                                &rdy->amr.min_jump, NULL));
+    PetscCall(PetscOptionsReal("-min_discharge_jump", "Minimum discharge jump |dq| to mark a cell for refinement (m^2/s)", "RDyEnableAMR",
+                               rdy->amr.min_discharge_jump, &rdy->amr.min_discharge_jump, NULL));
     PetscCall(PetscOptionsInt("-buffer_layers", "Cell layers to dilate the refinement indicator before tagging", "RDyEnableAMR",
                               rdy->amr.buffer_layers, &rdy->amr.buffer_layers, NULL));
+    PetscCall(PetscOptionsBool("-conserve_shoreline_volume",
+                               "Enforce exact per-base-cell volume conservation across wet/dry shorelines and DEM updates", "RDyEnableAMR",
+                               rdy->amr.conserve_shoreline_volume, &rdy->amr.conserve_shoreline_volume, NULL));
+    PetscCall(PetscOptionsString("-dem_file", "Binary raster DEM file used to snap vertex and cell elevations on adapted meshes", "RDyEnableAMR",
+                                 rdy->amr.dem.file, dem_file, sizeof(dem_file), &dem_set));
   }
   PetscOptionsEnd();
+  if (dem_set && dem_file[0]) {
+    PetscCall(RDyAMRLoadDEM(rdy, dem_file));
+    PetscCall(RDyAMRSnapToDEM(rdy));
+  }
   if (rdy->amr.balance && !rdy->amr.allow_coarsening) {
     // say so rather than quietly doing nothing: balancing rides on the rebuild
     if (balance_set) {
@@ -677,9 +845,21 @@ PetscErrorCode RDyPerformAMR(RDy rdy) {
 
   // a refinement injects straight from the old local solution, which a rebuild
   // took and packed before the base mesh moved
+  PetscReal *v_coarse_old = NULL;
+  PetscInt   num_coarse   = rdy->mesh.num_cells;
+  PetscBool  conserve_vol = (PetscBool)(rdy->amr.conserve_shoreline_volume || rdy->amr.dem.data != NULL);
   if (!rebuilt) {
     PetscCall(VecDuplicate(rdy->u_local, &U_coarse_local));
     PetscCall(DMGlobalToLocal(rdy->dm, rdy->u_global, INSERT_VALUES, U_coarse_local));
+    if (conserve_vol) {
+      const PetscScalar *uc;
+      PetscCall(VecGetArrayRead(U_coarse_local, &uc));
+      PetscCall(PetscMalloc1(num_coarse, &v_coarse_old));
+      for (PetscInt c = 0; c < num_coarse; ++c) {
+        v_coarse_old[c] = PetscMax(0.0, PetscRealPart(uc[ndof_coarse * c])) * rdy->mesh.cells.areas[c];
+      }
+      PetscCall(VecRestoreArrayRead(U_coarse_local, &uc));
+    }
 
     // The transfer carries the free surface, not the depth: a child cell's bed
     // elevation is not its parent's, so injecting h tilts a lake at rest. Mass
@@ -722,7 +902,8 @@ PetscErrorCode RDyPerformAMR(RDy rdy) {
   // the free surface crosses and the depth is rebuilt against the new mesh's bed.
   if (rebuilt) {
     PetscCall(PetscLogEventBegin(RDY_AMR_Transfer, 0, 0, 0, 0));
-    PetscCall(RDyAMRTransferFromPacked(&rdy->mesh, rdy->amr.dm_base, rdy->amr.BaseToCurrentMat1Dof, ndof_coarse, old_sec, old_packed, rdy->u_local));
+    PetscCall(RDyAMRTransferFromPacked(&rdy->mesh, rdy->amr.dm_base, rdy->amr.BaseToCurrentMat1Dof, ndof_coarse, old_sec, old_packed, conserve_vol,
+                                       rdy->u_local));
     PetscCall(PetscLogEventEnd(RDY_AMR_Transfer, 0, 0, 0, 0));
     PetscCall(PetscSectionDestroy(&old_sec));
     PetscCall(PetscFree(old_packed));
@@ -730,6 +911,46 @@ PetscErrorCode RDyPerformAMR(RDy rdy) {
     PetscCall(MatMult(SolutionTransfer, U_coarse_local, rdy->u_local));
   }
   PetscCall(SurfaceToDepth(&rdy->mesh, ndof_coarse, rdy->u_local));
+  if (!rebuilt && conserve_vol && v_coarse_old) {
+    // Additive water-level shift per parent cell (Berger et al. 2011) so
+    // refine-only steps over a snapped DEM or shoreline conserve volume too.
+    PetscScalar *uf;
+    PetscCall(VecGetArray(rdy->u_local, &uf));
+    PetscInt *parent_of;
+    PetscCall(PetscMalloc1(rdy->mesh.num_cells, &parent_of));
+    for (PetscInt f = 0; f < rdy->mesh.num_cells; ++f) {
+      PetscInt           ncols;
+      const PetscInt    *cols;
+      const PetscScalar *vals;
+      PetscCall(MatGetRow(CoarseToFineMat1Dof, f, &ncols, &cols, &vals));
+      parent_of[f] = ncols ? cols[0] : -1;
+      PetscCall(MatRestoreRow(CoarseToFineMat1Dof, f, &ncols, &cols, &vals));
+    }
+    PetscReal *v_cur, *a_wet;
+    PetscCall(PetscCalloc1(num_coarse, &v_cur));
+    PetscCall(PetscCalloc1(num_coarse, &a_wet));
+    for (PetscInt f = 0; f < rdy->mesh.num_cells; ++f) {
+      PetscInt  p = parent_of[f];
+      PetscReal h = PetscRealPart(uf[ndof_coarse * f]);
+      if (p >= 0 && h > 0.0) {
+        v_cur[p] += h * rdy->mesh.cells.areas[f];
+        a_wet[p] += rdy->mesh.cells.areas[f];
+      }
+    }
+    for (PetscInt f = 0; f < rdy->mesh.num_cells; ++f) {
+      PetscInt  p = parent_of[f];
+      PetscReal h = PetscRealPart(uf[ndof_coarse * f]);
+      if (p >= 0 && h > 0.0 && a_wet[p] > 0.0) {
+        PetscReal delta     = (v_coarse_old[p] - v_cur[p]) / a_wet[p];
+        uf[ndof_coarse * f] = PetscMax(0.0, h + delta);
+      }
+    }
+    PetscCall(PetscFree(v_cur));
+    PetscCall(PetscFree(a_wet));
+    PetscCall(PetscFree(parent_of));
+    PetscCall(VecRestoreArray(rdy->u_local, &uf));
+  }
+  PetscCall(PetscFree(v_coarse_old));
   PetscCall(DMLocalToGlobal(rdy->dm, rdy->u_local, INSERT_VALUES, rdy->u_global));
   PetscCall(MatDestroy(&CoarseToFineMatNDof));
   PetscCall(MatDestroy(&CoarseToFineMat1Dof));

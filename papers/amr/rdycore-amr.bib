@@ -1,0 +1,274 @@
+% ============================================================================
+% Curated Bibliography for RDycore Adaptive Mesh Refinement (AMR) Paper
+% ============================================================================
+
+% --- 1. Shallow-Water AMR, Well-Balanced Prolongation/Restriction, Wet/Dry ---
+
+@article{berger2011geoclaw,
+  author  = {Berger, Marsha J. and George, David L. and LeVeque, Randall J. and Mandli, Kyle T.},
+  title   = {The {GeoClaw} Software for Depth-Averaged Flows with Adaptive Refinement},
+  journal = {Advances in Water Resources},
+  volume  = {34},
+  number  = {9},
+  pages   = {1195--1206},
+  year    = {2011},
+  doi     = {10.1016/j.advwatres.2011.02.016},
+  note    = {Establishes wet-only free-surface ($\eta = h + B$) interpolation across AMR levels so lakes at rest remain undisturbed and dry cells do not contribute bed elevation to the interpolated water surface; additive water-level reconstruction for mass conservation over refined bathymetry}
+}
+
+@article{george2008augmented,
+  author  = {George, David L.},
+  title   = {Augmented {Riemann} Solvers for the Shallow Water Equations over Variable Topography with Steady States and Inundation},
+  journal = {Journal of Computational Physics},
+  volume  = {227},
+  number  = {6},
+  pages   = {3089--3113},
+  year    = {2008},
+  doi     = {10.1016/j.jcp.2007.10.027}
+}
+
+@article{popinet2011tsunami,
+  author  = {Popinet, St{\'e}phane},
+  title   = {Quadtree-Adaptive Tsunami Modelling},
+  journal = {Ocean Dynamics},
+  volume  = {61},
+  number  = {9},
+  pages   = {1261--1285},
+  year    = {2011},
+  doi     = {10.1007/s10236-011-0438-z},
+  note    = {Dynamic multi-resolution terrain/bathymetry database sampling on newly refined cells; analyzes the trade-off between preserving a flat free surface ($\eta = \text{const}$) and strict mass conservation when fine DEM elevations depart from coarse parent averages}
+}
+
+@article{popinet2003gerris,
+  author  = {Popinet, St{\'e}phane},
+  title   = {Gerris: A Tree-Based Adaptive Solver for the Incompressible {Euler} Equations in Complex Geometries},
+  journal = {Journal of Computational Physics},
+  volume  = {190},
+  number  = {2},
+  pages   = {572--600},
+  year    = {2003},
+  doi     = {10.1016/S0021-9991(03)00298-5}
+}
+
+@article{liang2009adaptive,
+  author  = {Liang, Qiuhua and Borthwick, Alistair G. L.},
+  title   = {Adaptive Quadtree Simulation of Shallow Flows with Wet--Dry Fronts over Complex Topography},
+  journal = {Computers \& Fluids},
+  volume  = {38},
+  number  = {2},
+  pages   = {221--234},
+  year    = {2009},
+  doi     = {10.1016/j.compfluid.2008.02.008},
+  note    = {Composite refinement indicators combining wet free-surface jump/gradient and unit discharge gradient, excluding dry--dry interfaces where $\nabla(h+z) = \nabla z$}
+}
+
+@article{kesserwani2012dynamically,
+  author  = {Kesserwani, Georges and Liang, Qiuhua},
+  title   = {Dynamically Adaptive Grid Based Discontinuous {Galerkin} Shallow Water Model},
+  journal = {Advances in Water Resources},
+  volume  = {37},
+  pages   = {23--39},
+  year    = {2012},
+  doi     = {10.1016/j.advwatres.2011.11.006}
+}
+
+@article{donat2014well,
+  author  = {Donat, Rosa and Mart{\'i}, M. Carmen and Mart{\'i}nez, Anna},
+  title   = {Well-Balanced Adaptive Mesh Refinement for Shallow Water Flows},
+  journal = {Journal of Computational Physics},
+  volume  = {257},
+  pages   = {937--953},
+  year    = {2014},
+  doi     = {10.1016/j.jcp.2013.09.032}
+}
+
+% --- 2. Well-Balanced Schemes and Analytical Shallow-Water Benchmarks ---
+
+@article{audusse2004fast,
+  author  = {Audusse, Emmanuel and Bouchut, Fran{\c{c}}ois and Bristeau, Marie-Odile and Klein, Rupert and Perthame, Beno{\^i}t},
+  title   = {A Fast and Stable Well-Balanced Scheme with Hydrostatic Reconstruction for Shallow Water Flows},
+  journal = {SIAM Journal on Scientific Computing},
+  volume  = {25},
+  number  = {6},
+  pages   = {2050--2065},
+  year    = {2004},
+  doi     = {10.1137/S1064827503431090},
+  note    = {Hydrostatic reconstruction $h_L^* = \max(0, \eta_L - \max(z_L, z_R))$; motivates our hydrostatic wet/dry face jump indicator $\max(0, \eta_{\text{wet}} - z_{\text{dry}})$}
+}
+
+@article{zhou2001surface,
+  author  = {Zhou, Jian G. and Causon, Derek M. and Mingham, Clive G. and Ingram, David M.},
+  title   = {The Surface Gradient Method for the Treatment of Source Terms in the Shallow-Water Equations},
+  journal = {Journal of Computational Physics},
+  volume  = {168},
+  number  = {1},
+  pages   = {1--25},
+  year    = {2001},
+  doi     = {10.1006/jcph.2000.6670}
+}
+
+@book{stoker1957water,
+  author    = {Stoker, James J.},
+  title     = {Water Waves: The Mathematical Theory with Applications},
+  publisher = {Interscience Publishers},
+  address   = {New York},
+  year      = {1957}
+}
+
+@article{thacker1981some,
+  author  = {Thacker, William Carlisle},
+  title   = {Some Exact Solutions to the Nonlinear Shallow-Water Wave Equations},
+  journal = {Journal of Fluid Mechanics},
+  volume  = {107},
+  pages   = {499--508},
+  year    = {1981},
+  doi     = {10.1017/S0022112081001882}
+}
+
+% --- 3. Unstructured Simplicial AMR, Supermesh Transfer, and Mesh Generation ---
+
+@article{rivara1984mesh,
+  author  = {Rivara, Maria-Cecilia},
+  title   = {Mesh Refinement Processes Based on the Generalized Bisection of Simplices},
+  journal = {SIAM Journal on Numerical Analysis},
+  volume  = {21},
+  number  = {3},
+  pages   = {604--613},
+  year    = {1984},
+  doi     = {10.1137/0721042}
+}
+
+@article{plaza2000local,
+  author  = {Plaza, A. and Carey, Graham F.},
+  title   = {Local Refinement of Simplicial Grids Based on the Skeleton},
+  journal = {Applied Numerical Mathematics},
+  volume  = {32},
+  number  = {2},
+  pages   = {195--218},
+  year    = {2000},
+  doi     = {10.1016/S0168-9274(99)00022-7},
+  note    = {Skeleton-based longest-edge / regular-bisection algorithm implemented by PETSc's \texttt{DMPLEXREFINESBR} (\texttt{plexrefsbr.c})}
+}
+
+@article{sutherland1974reentrant,
+  author  = {Sutherland, Ivan E. and Hodgman, Gary W.},
+  title   = {Reentrant Polygon Clipping},
+  journal = {Communications of the ACM},
+  volume  = {17},
+  number  = {1},
+  pages   = {32--42},
+  year    = {1974},
+  doi     = {10.1145/360767.360772},
+  note    = {Used in \texttt{src/rdyamr\_transfer.c} (\texttt{ConvexIntersectionArea}) to clip old and new descendant triangles within each common base cell}
+}
+
+@article{farrell2009conservative,
+  author  = {Farrell, Patrick E. and Piggott, Matthew D. and Pain, Christopher C. and Gorman, Gerard J. and Wilson, Cian R.},
+  title   = {Conservative Interpolation Between Volume Meshes by Local {Galerkin} Projection},
+  journal = {Computer Methods in Applied Mechanics and Engineering},
+  volume  = {198},
+  number  = {33--36},
+  pages   = {2632--2642},
+  year    = {2009},
+  doi     = {10.1016/j.cma.2009.03.004},
+  note    = {Supermesh intersection projection between distinct triangulations of the same domain; in RDycore AMR the candidate search reduces to $O(1)$ per cell because both meshes tile the same base mesh}
+}
+
+@article{knepley2009mesh,
+  author  = {Knepley, Matthew G. and Karpeev, Dmitry A.},
+  title   = {Mesh Algorithms for {PDE} with {Sieve I}: Mesh Distribution},
+  journal = {Scientific Programming},
+  volume  = {17},
+  number  = {3},
+  pages   = {215--230},
+  year    = {2009},
+  doi     = {10.3233/SPR-2009-0249}
+}
+
+@article{lange2016efficient,
+  author  = {Lange, Michael and Mitchell, Lawrence and Knepley, Matthew G. and Gorman, Gerard J.},
+  title   = {Efficient Mesh Management in {Firedrake} Using {PETSc-DMPlex}},
+  journal = {SIAM Journal on Scientific Computing},
+  volume  = {38},
+  number  = {5},
+  pages   = {S143--S155},
+  year    = {2016},
+  doi     = {10.1137/15M1026092}
+}
+
+@article{burstedde2011p4est,
+  author  = {Burstedde, Carsten and Wilcox, Lucas C. and Ghattas, Omar},
+  title   = {\texttt{p4est}: Scalable Algorithms for Parallel Adaptive Mesh Refinement on Forests of Octrees},
+  journal = {SIAM Journal on Scientific Computing},
+  volume  = {33},
+  number  = {3},
+  pages   = {1103--1133},
+  year    = {2011},
+  doi     = {10.1137/100791634}
+}
+
+@article{engwirda2017jigsaw,
+  author  = {Engwirda, Darren},
+  title   = {{JIGSAW-GEO} (1.0): Locally Orthogonal Staggered Unstructured Grid Generation for General Circulation Modelling on the Sphere},
+  journal = {Geoscientific Model Development},
+  volume  = {10},
+  number  = {6},
+  pages   = {2117--2140},
+  year    = {2017},
+  doi     = {10.5194/gmd-10-2117-2017},
+  note    = {Unstructured triangular mesh generator used for RDycore's regional and watershed meshes (\texttt{Houston1km\_with\_z.exo}, \texttt{Turning\_30m\_with\_z.exo}, \texttt{PN1996\_jigsaw\_1km\_90m.exo})}
+}
+
+@article{liao2023pyflowline,
+  author  = {Liao, Chang and Zhou, Tian and Xu, Donghui and Tan, Zeli and Bisht, Gautam and Cooper, Matthew G. and Engwirda, Darren and Li, Hong-Yi and Leung, L. Ruby},
+  title   = {Topological Relationship-Based Flow Direction Modeling: Mesh-Independent River Networks Representation},
+  journal = {Journal of Advances in Modeling Earth Systems},
+  volume  = {15},
+  number  = {2},
+  pages   = {e2022MS003089},
+  year    = {2023},
+  doi     = {10.1029/2022MS003089},
+  note    = {PyFlowline river centerline extraction used to align JIGSAW unstructured meshes with channel networks}
+}
+
+% --- 4. RDycore, E3SM, Hurricane Harvey, and Adjoint Context ---
+
+@article{bisht2025development,
+  author  = {Bisht, Gautam and Xu, Donghui and Johnson, Jeffrey and Brown, Jed and Knepley, Matthew and Adams, Mark and Feng, Dongyu and Hao, Dalei and Engwirda, Darren and Kumar, Mukesh and others},
+  title   = {Development of a River Dynamical Core for {E3SM} to Simulate Compound Flooding on {Exascale}-Class Heterogeneous Supercomputers},
+  journal = {Environmental Modelling \& Software},
+  volume  = {197},
+  pages   = {106804},
+  year    = {2025},
+  doi     = {10.1016/j.envsoft.2025.106804}
+}
+
+@article{xu2025harvey,
+  author  = {Xu, Donghui and Bisht, Gautam and Engwirda, Darren and Feng, Dongyu and Tan, Zeli and Ivanov, Valeriy Y.},
+  title   = {Uncertainties in Simulating Flooding During {Hurricane Harvey} Using {2D} Shallow Water Equations},
+  journal = {Water Resources Research},
+  volume  = {61},
+  number  = {1},
+  pages   = {e2024WR038032},
+  year    = {2025},
+  doi     = {10.1029/2024WR038032}
+}
+
+@misc{adams2026manning,
+  author       = {Adams, Mark F. and Bisht, Gautam and Xu, Donghui and Johnson, Jeffrey and Brown, Jed and Knepley, Matthew},
+  title        = {Adjoint Measurement and Calibration of {Manning} Roughness in {E3SM}'s River Dynamical Core},
+  howpublished = {EarthArXiv / arXiv preprint},
+  year         = {2026},
+  note         = {Demonstrates that unresolved channel bathymetry on a static 30\,m mesh leaves $71\%$ of USGS stream-gauge records below the containing cell's mean bed elevation, motivating dynamic AMR with DEM-snapped bathymetry}
+}
+
+@article{zhang2022tsadjoint,
+  author  = {Zhang, Hong and Constantinescu, Emil M. and Smith, Barry F.},
+  title   = {{PETSc TSAdjoint}: A Discrete Adjoint {ODE} Solver for First-Order and Second-Order Sensitivity Analysis},
+  journal = {SIAM Journal on Scientific Computing},
+  volume  = {44},
+  number  = {1},
+  pages   = {C1--C24},
+  year    = {2022},
+  doi     = {10.1137/21M140078X}
+}
