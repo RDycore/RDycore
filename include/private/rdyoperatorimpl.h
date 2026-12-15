@@ -42,53 +42,6 @@ typedef struct {
   PetscBool updated;
 } OperatorDiagnostics;
 
-//------------------------------
-// PETSc (CEED-like) "operator"
-//------------------------------
-
-// a "field" associating a symbolic name (e. g. "riemannf") with a PETSc Vec
-typedef struct {
-  char name[MAX_NAME_LEN + 1];
-  Vec  vec;
-} PetscOperatorField;
-
-// a collection of operator fields
-typedef struct {
-  PetscInt            num_fields, capacity;
-  PetscOperatorField *fields;
-} PetscOperatorFields;
-
-PETSC_INTERN PetscErrorCode PetscOperatorFieldsGet(PetscOperatorFields, const char *, Vec *);
-
-// This operator type has a context that stores physics-specific data and two
-// operations:
-//
-// 1. apply(context, dt, u, F), which updates the global right-hand-side vector
-//    F by applying the operator to the local vector u over the timestep dt
-// 2. destroy(context), which deallocates all resources related to the context
-//
-// The PetscOperator resembles the CeedOperator type, which allows us to
-// structure our PETSc-backed physics similarly to CEED-backed physics. Because
-// PETSc runs on CPUs only, the PetscOperator type is much simpler than
-// the CeedOperator type, with no need for concepts like active and passive
-// inputs, restrictions, etc.
-typedef struct _p_PetscOperator *PetscOperator;
-struct _p_PetscOperator {
-  void               *context;
-  PetscOperatorFields fields;
-  PetscBool           is_composite;
-  PetscErrorCode (*apply)(void *, PetscOperatorFields, PetscReal, Vec, Vec);
-  PetscErrorCode (*destroy)(void *);
-};
-
-PETSC_INTERN PetscErrorCode PetscOperatorCreate(void *, PetscErrorCode (*)(void *, PetscOperatorFields, PetscReal, Vec, Vec),
-                                                PetscErrorCode (*)(void *), PetscOperator *);
-PETSC_INTERN PetscErrorCode PetscOperatorDestroy(PetscOperator *);
-PETSC_INTERN PetscErrorCode PetscOperatorApply(PetscOperator, PetscReal, Vec, Vec);
-PETSC_INTERN PetscErrorCode PetscOperatorSetField(PetscOperator, const char *, Vec);
-PETSC_INTERN PetscErrorCode PetscOperatorCreateComposite(PetscOperator *);
-PETSC_INTERN PetscErrorCode PetscOperatorCompositeAddSub(PetscOperator, PetscOperator);
-
 //----------
 // Operator
 //----------
@@ -99,11 +52,6 @@ PETSC_INTERN PetscErrorCode PetscOperatorCompositeAddSub(PetscOperator, PetscOpe
 //
 // F(u, t) -> du/dt
 //
-// There are two families of operator implementations:
-// 1. CEED implementation: a composite CeedOperator with interior and boundary
-//    flux sub-operators and region-based source sub-operators
-// 2. PETSc implementation: a composite PetscOperator with a similar set of
-//    sub-operators
 typedef struct Operator {
   // simulation configuration defining physics, numerics, etc
   RDyConfig *config;
@@ -125,7 +73,7 @@ typedef struct Operator {
   // boundary conditions corresponding to boundaries
   RDyCondition *boundary_conditions;  // pointer to RDy-owned boundary_conditions array
 
-  // CEED/PETSc backends
+  // CEED backends
   union {
     struct {
       // CEED flux and source operators (each composed of sub-operators, see
@@ -162,28 +110,6 @@ typedef struct Operator {
       CeedVector ceed_src_inst;   // instantaneous source snapshot
       CeedVector ceed_src_accum;  // running sum for time averaging
     } ceed;
-
-    // PETSc operator data
-    struct {
-      // PETSc composite operators with sub-operators identical in structure to
-      // the CEED composite operators above
-      PetscOperator flux, source;
-
-      // array of Dirichlet boundary value vectors, indexed by boundary
-      Vec *boundary_values;
-
-      // array of boundary flux vectors, indexed by boundary
-      Vec *boundary_fluxes;
-
-      // array of boundary flux vectors, indexed by boundary
-      Vec *boundary_fluxes_accum;
-
-      // domain-wide external source vector
-      Vec external_sources;
-
-      // domain-wide material property vector (# of components == # of scalar properties)
-      Vec material_properties;
-    } petsc;
   };
 
   // domain-wide flux divergence data
@@ -198,9 +124,9 @@ typedef struct Operator {
   Vec src_inst;   // instantaneous source snapshot (PETSc backend)
   Vec src_accum;  // running sum for time averaging (PETSc backend)
 
-  //-------------------------------------------
-  // diagnostics (used by both PETSc and CEED)
-  //-------------------------------------------
+  //-------------
+  // diagnostics 
+  //-------------
 
   OperatorDiagnostics diagnostics;
 } Operator;
@@ -231,12 +157,6 @@ PETSC_INTERN PetscErrorCode CreateCeedSourceOperator(RDyConfig *, RDyMesh *, Cee
 PETSC_INTERN PetscErrorCode CreateCeedSourceHROperator(RDyConfig *, RDyMesh *, CeedOperator *);
 PETSC_INTERN PetscErrorCode CreateCeedEtaVerticesVector(RDyMesh *, CeedVector *);
 PETSC_INTERN PetscErrorCode CreateCeedEtaVerticesOperator(RDyConfig *, RDyMesh *, CeedVector *, CeedOperator *);
-PETSC_INTERN PetscErrorCode CreatePetscFluxOperator(RDyConfig *, RDyMesh *, MPI_Comm, PetscInt, RDyBoundary *, RDyCondition *, Vec *, Vec *, Vec *,
-                                                    OperatorDiagnostics *, PetscOperator *);
-PETSC_INTERN PetscErrorCode CreatePetscFluxHROperator(RDyConfig *, RDyMesh *, PetscInt, RDyBoundary *, RDyCondition *, Vec *, Vec *, Vec *,
-                                                      OperatorDiagnostics *, PetscOperator *);
-PETSC_INTERN PetscErrorCode CreatePetscSourceOperator(RDyConfig *, RDyMesh *, Vec, Vec, PetscOperator *);
-PETSC_INTERN PetscErrorCode CreatePetscSourceHROperator(RDyConfig *, RDyMesh *, Vec, Vec, PetscOperator *);
 
 //----------------------
 // Operator Data Access

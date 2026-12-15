@@ -13,20 +13,14 @@ set(RDYCORE_C_SOURCE_FILES
   operator.c
   operator_fluxes_ceed.c
   operator_fluxes_hydro_recon_ceed.c
-  operator_fluxes_petsc.c
   operator_sources_ceed.c
   operator_sources_hydro_recon_ceed.c
-  operator_sources_petsc.c
-  petsc_operator.c
   swe/swe_ceed.c
-  swe/swe_petsc.c
   tracer/tracer_ceed.c
-  tracer/tracer_petsc.c
   forcing/rdyforcing.c
   forcing/rdyforcing_dataset.c
   forcing/rdyforcing_map.c
   heat/heat_ceed.c
-  heat/heat_petsc.c
   time_series.c
   xdmf_output.c
   yaml_input.c
