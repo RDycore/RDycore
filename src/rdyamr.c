@@ -366,8 +366,28 @@ PetscErrorCode RDyAMRSnapToDEM(RDy rdy) {
       PetscReal den_x = (y2 - y0) * (x1 - x0) - (y1 - y0) * (x2 - x0);
       PetscReal den_y = (x2 - x0) * (y1 - y0) - (x1 - x0) * (y2 - y0);
       cells->dz_dx[c] = (PetscAbsReal(den_x) > 1e-30) ? (((y2 - y0) * (z1 - z0) - (y1 - y0) * (z2 - z0)) / den_x) : 0.0;
-      cells->dz_dy[c] = (PetscAbsReal(den_y) > 1e-30) ? (((x2 - x0) * (z1 - z0) - (x1 - x0) * (z2 - z0)) / den_y) : 0.0;
+      cells->dz_dy[c] = (PetscAbsReal(den_y) > 1e-30) ? (((x2 - x0) * (z1 - z0) - (x1 - x0) * (y2 - y0)) / den_y) : 0.0;
     }
+  }
+  if (mesh->output.zc && rdy->dm_1dof) {
+    Vec          gvec;
+    PetscScalar *zp;
+    PetscCall(DMGetGlobalVector(rdy->dm_1dof, &gvec));
+    PetscCall(VecGetArray(gvec, &zp));
+    PetscInt count = 0;
+    for (PetscInt c = 0; c < mesh->num_cells; ++c) {
+      if (cells->is_owned[c]) zp[count++] = cells->centroids[c].X[2];
+    }
+    PetscCall(VecRestoreArray(gvec, &zp));
+    PetscBool useNatural = PETSC_FALSE;
+    PetscCall(DMGetUseNatural(rdy->dm_1dof, &useNatural));
+    if (useNatural) {
+      PetscCall(DMPlexGlobalToNaturalBegin(rdy->dm_1dof, gvec, mesh->output.zc));
+      PetscCall(DMPlexGlobalToNaturalEnd(rdy->dm_1dof, gvec, mesh->output.zc));
+    } else {
+      PetscCall(VecCopy(gvec, mesh->output.zc));
+    }
+    PetscCall(DMRestoreGlobalVector(rdy->dm_1dof, &gvec));
   }
   PetscFunctionReturn(PETSC_SUCCESS);
 }

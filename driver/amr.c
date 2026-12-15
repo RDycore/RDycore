@@ -306,6 +306,40 @@ static PetscErrorCode SetStillWater(RDy rdy, PetscReal eta) {
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+/// @brief Interprets the initial depth h_0 in each region as a free-surface
+///        elevation eta_0, replacing h with max(eta_0 - z, 0) so that each
+///        region starts as a level pool over varying topography.
+static PetscErrorCode ConvertInitialDepthToSurface(RDy rdy) {
+  PetscFunctionBegin;
+  PetscInt ncells_local;
+  PetscCall(RDyGetNumOwnedCells(rdy, &ncells_local));
+
+  PetscReal *h, *z;
+  PetscCall(PetscCalloc1(ncells_local, &h));
+  PetscCall(PetscCalloc1(ncells_local, &z));
+  PetscCall(RDyGetOwnedCellHeights(rdy, ncells_local, h));
+  PetscCall(RDyGetOwnedCellZCentroids(rdy, ncells_local, z));
+
+  Vec ic;
+  PetscCall(RDyCreatePrognosticVec(rdy, &ic));
+  PetscInt ndof;
+  PetscCall(VecGetBlockSize(ic, &ndof));
+
+  PetscScalar *u;
+  PetscCall(VecZeroEntries(ic));
+  PetscCall(VecGetArray(ic, &u));
+  for (PetscInt icell = 0; icell < ncells_local; icell++) {
+    u[ndof * icell] = (h[icell] > 0.0) ? PetscMax(h[icell] - z[icell], 0.0) : 0.0;
+  }
+  PetscCall(VecRestoreArray(ic, &u));
+
+  PetscCall(RDySetInitialConditions(rdy, ic));
+  PetscCall(VecDestroy(&ic));
+  PetscCall(PetscFree(h));
+  PetscCall(PetscFree(z));
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 /// @brief How far the free surface has departed from a lake at rest at `eta`:
 ///        max|h + z - eta| over the wet owned cells, reduced over all ranks.
 ///        Dry cells are excluded -- there the surface is the bed, not eta.
@@ -384,6 +418,7 @@ PetscErrorCode RDyDriverRunAMR(RDy rdy) {
   PetscReal still_water       = 0.0;
   PetscReal still_water_tol   = 1e-12;
   PetscBool check_still_water = PETSC_FALSE;
+  PetscBool ic_is_surface     = PETSC_FALSE;
   PetscBool check_max_level   = PETSC_FALSE;
   PetscBool report_balance    = PETSC_FALSE;
   // the water a closed domain ends up holding is its initial water plus what
@@ -408,6 +443,8 @@ PetscErrorCode RDyDriverRunAMR(RDy rdy) {
                                still_water, &still_water, &check_still_water));
     PetscCall(PetscOptionsReal("-refine_still_water_tol", "Relative tolerance for lake-at-rest surface departure check", "", still_water_tol,
                                &still_water_tol, NULL));
+    PetscCall(PetscOptionsBool("-refine_ic_is_surface", "Interpret initial region heights as free-surface elevations eta = h + z", "", ic_is_surface,
+                               &ic_is_surface, NULL));
     PetscCall(PetscOptionsBool("-refine_check_max_level", "Report refinement depth after every adapt and fail past -rdy_amr_max_levels + 1", "",
                                check_max_level, &check_max_level, NULL));
     PetscCall(PetscOptionsBool("-refine_report_balance", "Report max and mean owned cells across ranks before and after every adapt", "",
@@ -439,6 +476,8 @@ PetscErrorCode RDyDriverRunAMR(RDy rdy) {
   if (check_still_water) {
     PetscCall(SetStillWater(rdy, still_water));
     if (still_water_tol == 0.0) still_water_tol = 1e-12;
+  } else if (ic_is_surface) {
+    PetscCall(ConvertInitialDepthToSurface(rdy));
   }
 
   // the refinement-limit gate: no cell may end up more than max_levels

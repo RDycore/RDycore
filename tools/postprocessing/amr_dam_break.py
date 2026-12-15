@@ -105,11 +105,12 @@ def read_step(xmf_path):
     triangles = topology[:, 1:]
 
     centroids = np.column_stack((fields["XC"], fields["YC"]))
-    return time, centroids, fields["Area"], fields["Height"], vertices[:, :2], triangles
+    zc = fields.get("ZC", np.zeros_like(fields["Height"]))
+    return time, centroids, fields["Area"], fields["Height"], zc, vertices[:, :2], triangles
 
 
 def l1_error(xmf_path, h_l, h_r, x0):
-    time, centroids, areas, depth, _, _ = read_step(xmf_path)
+    time, centroids, areas, depth, _, _, _ = read_step(xmf_path)
     exact = stoker(h_l, h_r, (centroids[:, 0] - x0) / time)
     return time, len(areas), float(np.sum(np.abs(depth - exact) * areas) / np.sum(areas))
 
@@ -121,7 +122,7 @@ def plot(xmf_path, h_l, h_r, x0, out):
     import matplotlib.pyplot as plt
     from matplotlib.collections import PolyCollection
 
-    time, centroids, areas, depth, vertices, triangles = read_step(xmf_path)
+    time, centroids, areas, depth, _, vertices, triangles = read_step(xmf_path)
 
     fig, (top, side) = plt.subplots(
         2, 1, figsize=(10, 6), height_ratios=[1, 2], constrained_layout=True
@@ -162,7 +163,7 @@ def panels(xmf_paths, out):
 
     fig, axes = plt.subplots(len(steps), 1, figsize=(7, 2.1 * len(steps)), constrained_layout=True)
     axes = np.atleast_1d(axes)
-    for ax, (time, _, areas, depth, vertices, triangles) in zip(axes, steps):
+    for ax, (time, _, areas, depth, _, vertices, triangles) in zip(axes, steps):
         polys = PolyCollection(vertices[triangles], array=depth, cmap="viridis", edgecolors="white", linewidths=0.25)
         polys.set_clim(lo, hi)
         ax.add_collection(polys)
@@ -196,12 +197,12 @@ def movie(xmf_paths, out, fps):
     ax.set_aspect("equal")
     ax.set_xlabel("x (m)")
     ax.set_ylabel("y (m)")
-    ax.set_xlim(first[4][:, 0].min(), first[4][:, 0].max())
-    ax.set_ylim(first[4][:, 1].min(), first[4][:, 1].max())
+    ax.set_xlim(first[5][:, 0].min(), first[5][:, 0].max())
+    ax.set_ylim(first[5][:, 1].min(), first[5][:, 1].max())
     bar = fig.colorbar(plt.cm.ScalarMappable(norm=plt.Normalize(lo, hi), cmap="viridis"), ax=ax, label="h (m)", fraction=0.03)
 
     def draw(path):
-        time, _, areas, depth, vertices, triangles = read_step(path)
+        time, _, areas, depth, _, vertices, triangles = read_step(path)
         for c in list(ax.collections):
             c.remove()
         polys = PolyCollection(vertices[triangles], array=depth, cmap="viridis", edgecolors="white", linewidths=0.25)
@@ -253,9 +254,134 @@ def movie(xmf_paths, out, fps):
     print(f"wrote {out} ({len(steps)} frames)")
 
 
+def dem_movie(xmf_paths, out, fps):
+    """Two-panel synchronized animation: free surface eta = h + z (left) and
+    DEM-snapped bed elevation z_c on the adapting mesh (right)."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.collections import PolyCollection
+    from PIL import Image
+
+    steps = [read_step(p) for p in xmf_paths]
+    eta_all = [s[3] + s[4] for s in steps]
+    zc_all = [s[4] for s in steps]
+    eta_lo, eta_hi = min(float(np.min(e)) for e in eta_all), max(float(np.max(e)) for e in eta_all)
+    z_lo, z_hi = min(float(np.min(z)) for z in zc_all), max(float(np.max(z)) for z in zc_all)
+    v0 = steps[0][5]
+    xmin, xmax = float(v0[:, 0].min()), float(v0[:, 0].max())
+    ymin, ymax = float(v0[:, 1].min()), float(v0[:, 1].max())
+
+    fig, (ax_eta, ax_z) = plt.subplots(1, 2, figsize=(11.5, 4.0), constrained_layout=True)
+    for ax in (ax_eta, ax_z):
+        ax.set_aspect("equal")
+        ax.set_xlim(xmin, xmax)
+        ax.set_ylim(ymin, ymax)
+        ax.set_xlabel("x (m)")
+        ax.set_ylabel("y (m)")
+
+    fig.colorbar(
+        plt.cm.ScalarMappable(norm=plt.Normalize(eta_lo, eta_hi), cmap="viridis"),
+        ax=ax_eta,
+        label="water surface η = h + z (m)",
+        fraction=0.035,
+    )
+    fig.colorbar(
+        plt.cm.ScalarMappable(norm=plt.Normalize(z_lo, max(z_hi, 0.75)), cmap="terrain"),
+        ax=ax_z,
+        label="mesh bed elevation z_c (m)",
+        fraction=0.035,
+    )
+
+    def draw_idx(idx):
+        time, _, areas, depth, zc, vertices, triangles = steps[idx]
+        eta = depth + zc
+        vol = float(np.sum(depth * areas))
+        for ax in (ax_eta, ax_z):
+            for c in list(ax.collections):
+                c.remove()
+        p_eta = PolyCollection(
+            vertices[triangles], array=eta, cmap="viridis", edgecolors="white", linewidths=0.22
+        )
+        p_eta.set_clim(eta_lo, eta_hi)
+        ax_eta.add_collection(p_eta)
+        ax_eta.set_title(f"Free surface η = h + z  (t = {time:.2f} s, {len(areas)} cells)", fontsize=10)
+
+        p_z = PolyCollection(
+            vertices[triangles], array=zc, cmap="terrain", edgecolors="#333333", linewidths=0.22
+        )
+        p_z.set_clim(z_lo, max(z_hi, 0.75))
+        ax_z.add_collection(p_z)
+        ax_z.set_title(
+            f"DEM-snapped bed z_c  (max z_c = {zc.max():.3f} m, V = {vol:.2f} m³)", fontsize=10
+        )
+
+    draw_idx(0)
+    fig.canvas.draw()
+    fig.set_layout_engine("none")
+
+    frames = []
+    for idx in range(len(steps)):
+        draw_idx(idx)
+        fig.canvas.draw()
+        frames.append(Image.fromarray(np.asarray(fig.canvas.buffer_rgba())[..., :3].copy()))
+
+    strip = Image.new("RGB", (frames[0].width, frames[0].height * len(frames)))
+    for i, f in enumerate(frames):
+        strip.paste(f, (0, i * frames[0].height))
+    palette = strip.quantize(colors=256, method=Image.MEDIANCUT)
+    shared = [f.quantize(palette=palette, dither=Image.Dither.NONE) for f in frames]
+    shared[0].save(out, save_all=True, append_images=shared[1:], duration=int(1000 / fps), loop=0)
+    print(f"wrote {out} ({len(steps)} frames)")
+
+
+def dem_panels(xmf_paths, out):
+    """Static 4x2 panel summary of free surface eta and DEM-snapped bed z_c."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.collections import PolyCollection
+
+    steps = [read_step(p) for p in xmf_paths]
+    eta_lo = min(float(np.min(s[3] + s[4])) for s in steps)
+    eta_hi = max(float(np.max(s[3] + s[4])) for s in steps)
+    z_lo = 0.0
+    z_hi = max(0.75, max(float(np.max(s[4])) for s in steps))
+
+    fig, axes = plt.subplots(len(steps), 2, figsize=(11.0, 2.3 * len(steps)), constrained_layout=True)
+    for row, (time, _, areas, depth, zc, vertices, triangles) in enumerate(steps):
+        eta = depth + zc
+        ax_e, ax_z = axes[row, 0], axes[row, 1]
+        pe = PolyCollection(vertices[triangles], array=eta, cmap="viridis", edgecolors="white", linewidths=0.2)
+        pe.set_clim(eta_lo, eta_hi)
+        ax_e.add_collection(pe)
+        ax_e.autoscale_view()
+        ax_e.set_aspect("equal")
+        ax_e.set_title(f"t = {time:g} s — η = h + z ({len(areas)} cells)", fontsize=9.5)
+        ax_e.set_ylabel("y (m)")
+        if row == len(steps) - 1:
+            ax_e.set_xlabel("x (m)")
+
+        pz = PolyCollection(vertices[triangles], array=zc, cmap="terrain", edgecolors="#333333", linewidths=0.2)
+        pz.set_clim(z_lo, z_hi)
+        ax_z.add_collection(pz)
+        ax_z.autoscale_view()
+        ax_z.set_aspect("equal")
+        ax_z.set_title(f"t = {time:g} s — DEM-snapped bed z_c (max {zc.max():.3f} m)", fontsize=9.5)
+        if row == len(steps) - 1:
+            ax_z.set_xlabel("x (m)")
+
+    fig.colorbar(axes[0, 0].collections[0], ax=list(axes[:, 0]), label="η = h + z (m)", fraction=0.025)
+    fig.colorbar(axes[0, 1].collections[0], ax=list(axes[:, 1]), label="bed z_c (m)", fraction=0.025)
+    fig.savefig(out, dpi=150)
+    print(f"wrote {out}")
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("action", choices=("error", "plot", "panels", "movie"))
+    p.add_argument("action", choices=("error", "plot", "panels", "movie", "dem-movie", "dem-panels"))
     p.add_argument("xmf", nargs="+")
     p.add_argument("--hl", type=float, default=2.0, help="initial depth left of the dam (m)")
     p.add_argument("--hr", type=float, default=1.0, help="initial depth right of the dam (m)")
@@ -267,6 +393,10 @@ if __name__ == "__main__":
 
     if args.action == "movie":
         movie(args.xmf, args.out, args.fps)
+    elif args.action == "dem-movie":
+        dem_movie(args.xmf, args.out, args.fps)
+    elif args.action == "dem-panels":
+        dem_panels(args.xmf, args.out)
     elif args.action == "panels":
         panels(args.xmf, args.out)
     elif args.action == "error":

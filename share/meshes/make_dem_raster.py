@@ -9,13 +9,10 @@ Supported modes:
   make_dem_raster.py ramp <output.bin>
       Linear ramp z(x, y) = 1.0 * (x / 50.0) over [-1, 51] x [-1, 3].
 
-  make_dem_raster.py bump <output.bin>
-      Nonlinear ramp + submerged Gaussian sill over [-1, 51] x [-1, 3]:
-      z(x, y) = 0.4 * (x / 50.0) + 0.2 * exp(-((x - 15.0) / 3.5)**2)
-      Because z(x, y) is nonlinear, newly bisected vertices take elevations
-      that differ from the linear midpoint of their parent edge, exercising
-      both RDyAMRSnapToDEM() and the Berger et al. (2011) / Popinet (2011)
-      additive water-level volume conservation across AMR adapts.
+  make_dem_raster.py mounds <output.bin>
+      2D breach dam-break floodplain over [-0.5, 10.5] x [-0.5, 5.5] with a
+      flat upstream reservoir (x <= 5) and three 3D Gaussian mounds plus a
+      gentle valley slope in the downstream basin (x > 5).
 
   make_dem_raster.py exo <input.exo> <cellsize> <output.bin>
       Interpolates the vertex elevations (coordz) of an ExodusII mesh (such as
@@ -45,6 +42,30 @@ def write_dem(path, xlc, ylc, cellsize, z_rows):
 
 
 def build_analytic(mode, out_path):
+    if mode == "mounds":
+        xlc, ylc = -0.5, -0.5
+        cellsize = 0.05
+        ncols = int(round(11.0 / cellsize)) + 1
+        nrows = int(round(6.0 / cellsize)) + 1
+        rows = []
+        for j in range(nrows):
+            y = ylc + j * cellsize
+            row = []
+            for i in range(ncols):
+                x = xlc + i * cellsize
+                if x <= 5.2:
+                    z = 0.0
+                else:
+                    ramp = 0.10 * max(0.0, (x - 5.2) / 4.8)
+                    m1 = 0.72 * math.exp(-(((x - 7.1) / 0.70) ** 2 + ((y - 2.6) / 0.70) ** 2))
+                    m2 = 0.62 * math.exp(-(((x - 8.6) / 0.65) ** 2 + ((y - 3.8) / 0.65) ** 2))
+                    m3 = 0.68 * math.exp(-(((x - 8.5) / 0.70) ** 2 + ((y - 1.2) / 0.70) ** 2))
+                    z = ramp + m1 + m2 + m3
+                row.append(z)
+            rows.append(row)
+        write_dem(out_path, xlc, ylc, cellsize, rows)
+        return
+
     xlc, ylc = -1.0, -1.0
     cellsize = 0.25
     ncols = int(round(52.0 / cellsize)) + 1
@@ -97,7 +118,7 @@ def build_from_exo(exo_path, cellsize, out_path):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] in ("ramp", "bump"):
+    if len(sys.argv) == 3 and sys.argv[1] in ("ramp", "bump", "mounds"):
         build_analytic(sys.argv[1], sys.argv[2])
     elif len(sys.argv) == 4 and sys.argv[1] == "exo":
         build_from_exo(sys.argv[2], float(sys.argv[3]), sys.argv[4])

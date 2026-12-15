@@ -1,0 +1,91 @@
+# 2D breach dam break onto a dry floodplain with three 3D mounds, adapted
+# dynamically with DEM bed-elevation snapping (-rdy_amr_dem_file).
+#
+# Upstream (x < 4 m) holds 10 m of water on a flat bed; downstream (x > 6 m)
+# starts dry (h = 0) with three 3D Gaussian mounds defined by dam_mounds_dem.bin.
+# Because RDycore's hydrostatic surface-jump and combined indicators ignore
+# dry-dry terrain slopes, the dry mounds remain on the coarse base mesh until
+# the wetting front reaches them, at which point simplex bisection refines the
+# front and RDyAMRSnapToDEM() sculpts the 3D mounds on the fly while conserving
+# water volume to machine precision.
+physics:
+  flow:
+    mode: swe
+    well_balancing: hydrostatic_reconstruction
+    source:
+      method: implicit_xq2018
+
+numerics:
+  spatial: fv
+  temporal: euler
+  riemann: roe
+
+logging:
+  level: detail
+
+time:
+  stop: 4.0
+  unit: seconds
+  time_step: 0.001
+  coupling_interval: 0.5
+
+output:
+  format: xdmf
+  output_interval: 100
+
+grid:
+  file: planar_dam_20x10_tri.msh
+
+regions:
+  - name: upstream
+    grid_region_id: 1
+  - name: downstream
+    grid_region_id: 2
+
+surface_composition:
+  - region: upstream
+    material: smooth
+  - region: downstream
+    material: smooth
+
+materials:
+  - name: smooth
+    properties:
+      manning:
+        value: 0.015
+
+initial_conditions:
+  - region: upstream
+    flow: dam_top_ic
+  - region: downstream
+    flow: dam_bottom_ic
+
+boundaries:
+  - name: boundary
+    grid_boundary_id: 1
+  - name: top_wall
+    grid_boundary_id: 2
+  - name: bottom_wall
+    grid_boundary_id: 3
+
+boundary_conditions:
+  - boundaries: [boundary]
+    flow: reflecting_bc
+  - boundaries: [top_wall]
+    flow: reflecting_bc
+  - boundaries: [bottom_wall]
+    flow: reflecting_bc
+
+flow_conditions:
+  - name: dam_top_ic
+    type: dirichlet
+    height: 4
+    x_momentum: 0
+    y_momentum: 0
+  - name: dam_bottom_ic
+    type: dirichlet
+    height: 1
+    x_momentum: 0
+    y_momentum: 0
+  - name: reflecting_bc
+    type: reflecting
