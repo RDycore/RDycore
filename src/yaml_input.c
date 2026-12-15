@@ -967,10 +967,8 @@ static PetscErrorCode ValidateConfig(MPI_Comm comm, RDyConfig* config, PetscBool
       PetscCheck(PETSC_FALSE, comm, PETSC_ERR_USER,
                  "The BS2002 well balancing method is only implemented for the case without sediment transport (sediment.num_classes = 0)");
     }
-    if (CeedEnabled()) {
       PetscCheck(PETSC_FALSE, comm, PETSC_ERR_USER,
                  "The BS2002 well balancing method is not currently implemented for the PETSc version of the code.");
-    }
   }
 
   // check sediment dynamics settings

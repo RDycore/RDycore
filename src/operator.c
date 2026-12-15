@@ -32,45 +32,11 @@ static PetscErrorCode SetOperatorDomain(Operator* op, DM dm, RDyMesh* mesh) {
   op->mesh = mesh;
 
   // create bookkeeping vectors
-  if (CeedEnabled()) {
     Ceed     ceed     = CeedContext();
     PetscInt num_comp = op->num_components;
     PetscCallCEED(CeedVectorCreate(ceed, mesh->num_cells * num_comp, &op->ceed.u_local));
     PetscCallCEED(CeedVectorCreate(ceed, mesh->num_cells * num_comp, &op->ceed.rhs));
     PetscCallCEED(CeedVectorCreate(ceed, mesh->num_owned_cells * num_comp, &op->ceed.sources));
-  }
-
-  PetscFunctionReturn(PETSC_SUCCESS);
-}
-
-// creates a sequential vector appropriate for our chosen architecture
-static PetscErrorCode CreateSequentialVector(MPI_Comm comm, PetscInt size, PetscInt block_size, Vec* vec) {
-  PetscFunctionBegin;
-
-  VecType seq_vec_type;
-  if (CeedEnabled()) {
-    VecType ceed_vec_type = NULL;
-    PetscCall(GetCeedVecType(&ceed_vec_type));
-    if (!strcmp(VECCUDA, ceed_vec_type)) {
-      seq_vec_type = VECSEQCUDA;
-    } else if (!strcmp(VECKOKKOS, ceed_vec_type)) {
-      seq_vec_type = VECSEQKOKKOS;
-    } else if (!strcmp(VECHIP, ceed_vec_type)) {
-      seq_vec_type = VECSEQHIP;
-    } else if (!strcmp(VECSTANDARD, ceed_vec_type)) {
-      seq_vec_type = VECSEQ;
-    } else {
-      PetscCheck(PETSC_FALSE, comm, PETSC_ERR_USER, "Unsupported CEED vector type: %s", ceed_vec_type);
-    }
-  } else {
-    seq_vec_type = VECSEQ;
-  }
-  PetscCall(VecCreate(PETSC_COMM_SELF, vec));
-  PetscCall(VecSetSizes(*vec, size, size));
-  PetscCall(VecSetBlockSize(*vec, block_size));
-  PetscCall(VecSetType(*vec, seq_vec_type));
-  PetscCall(VecSetUp(*vec));
-  PetscCall(VecZeroEntries(*vec));
 
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -88,13 +54,6 @@ static PetscErrorCode SetOperatorRegions(Operator* op, PetscInt num_regions, RDy
   // are managed by RDy itself
   op->num_regions = num_regions;
   op->regions     = regions;
-
-  // allocate sequential vectors that store sources and material properties for
-  // the PETSc operator, similar to how restrictions are used in CEED
-  if (!CeedEnabled()) {
-    PetscCall(CreateSequentialVector(comm, op->num_components * op->mesh->num_owned_cells, op->num_components, &op->petsc.external_sources));
-    PetscCall(CreateSequentialVector(comm, op->mesh->num_owned_cells, NUM_MATERIAL_PROPERTIES, &op->petsc.material_properties));
-  }
 
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -115,21 +74,6 @@ static PetscErrorCode SetOperatorBoundaries(Operator* op, PetscInt num_boundarie
   op->boundaries          = boundaries;
   op->boundary_conditions = conditions;
 
-  if (!CeedEnabled()) {
-    // in the PETSc case, allocate sequential vectors for storing boundary values
-    // and fluxes, similar to how restrictions are used in CEED
-    PetscCall(PetscCalloc1(num_boundaries, &op->petsc.boundary_values));        // NOLINT(bugprone-sizeof-expression)
-    PetscCall(PetscCalloc1(num_boundaries, &op->petsc.boundary_fluxes));        // NOLINT(bugprone-sizeof-expression)
-    PetscCall(PetscCalloc1(num_boundaries, &op->petsc.boundary_fluxes_accum));  // NOLINT(bugprone-sizeof-expression)
-
-    for (PetscInt b = 0; b < num_boundaries; ++b) {
-      PetscInt num_edges = boundaries[b].num_edges;
-      PetscCall(CreateSequentialVector(comm, op->num_components * num_edges, op->num_components, &op->petsc.boundary_values[b]));
-      PetscCall(CreateSequentialVector(comm, op->num_components * num_edges, op->num_components, &op->petsc.boundary_fluxes[b]));
-      PetscCall(CreateSequentialVector(comm, op->num_components * num_edges, op->num_components, &op->petsc.boundary_fluxes_accum[b]));
-    }
-  }
-
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
@@ -144,7 +88,6 @@ static PetscErrorCode CreateOperatorSubOperators(Operator* op) {
   MPI_Comm comm;
   PetscCall(PetscObjectGetComm((PetscObject)op->dm, &comm));
 
-  if (CeedEnabled()) {
     // register a logging event for applying our CEED operator
     static PetscBool first_time = PETSC_TRUE;
     if (first_time) {
@@ -192,30 +135,6 @@ static PetscErrorCode CreateOperatorSubOperators(Operator* op) {
         PetscCall(CreateCeedSourceHROperator(op->config, op->mesh, &op->ceed.source));
         break;
     }
-  } else {
-    switch (op->config->physics.flow.well_balancing) {
-      case WELL_BALANCING_NONE:
-        PetscCall(CreatePetscFluxOperator(op->config, op->mesh, comm, op->num_boundaries, op->boundaries, op->boundary_conditions,
-                                          op->petsc.boundary_values, op->petsc.boundary_fluxes, op->petsc.boundary_fluxes_accum, &op->diagnostics,
-                                          &op->petsc.flux));
-        PetscCall(CreatePetscSourceOperator(op->config, op->mesh, op->petsc.external_sources, op->petsc.material_properties, &op->petsc.source));
-        break;
-      case WELL_BALANCING_BS2002:
-        // BS2002 well-balancing is only implemented in the CEED backend;
-        // the PETSc backend uses the standard operators.
-        PetscCall(CreatePetscFluxOperator(op->config, op->mesh, comm, op->num_boundaries, op->boundaries, op->boundary_conditions,
-                                          op->petsc.boundary_values, op->petsc.boundary_fluxes, op->petsc.boundary_fluxes_accum, &op->diagnostics,
-                                          &op->petsc.flux));
-        PetscCall(CreatePetscSourceOperator(op->config, op->mesh, op->petsc.external_sources, op->petsc.material_properties, &op->petsc.source));
-        break;
-      case WELL_BALANCING_HR:
-        PetscCall(CreatePetscFluxHROperator(op->config, op->mesh, op->num_boundaries, op->boundaries, op->boundary_conditions,
-                                            op->petsc.boundary_values, op->petsc.boundary_fluxes, op->petsc.boundary_fluxes_accum, &op->diagnostics,
-                                            &op->petsc.flux));
-        PetscCall(CreatePetscSourceHROperator(op->config, op->mesh, op->petsc.external_sources, op->petsc.material_properties, &op->petsc.source));
-        break;
-    }
-  }
 
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -230,7 +149,6 @@ static PetscErrorCode AddOperatorFluxDivergence(Operator* op) {
   PetscCall(DMCreateGlobalVector(op->dm, &op->flux_divergence));
   PetscCall(VecZeroEntries(op->flux_divergence));
 
-  if (CeedEnabled()) {
     Ceed    ceed               = CeedContext();
     CeedInt num_comp           = op->num_components;
     CeedInt num_owned_cells    = op->mesh->num_owned_cells;
@@ -253,9 +171,6 @@ static PetscErrorCode AddOperatorFluxDivergence(Operator* op) {
 
     // clean up (the suboperators keep references to restrictions and vectors)
     PetscCallCEED(CeedElemRestrictionDestroy(&flux_div_restriction));
-  } else {
-    PetscCall(PetscOperatorSetField(op->petsc.source, "riemannf", op->flux_divergence));
-  }
 
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -272,7 +187,6 @@ static PetscErrorCode AddOperatorPrimitiveVariables(Operator* op) {
   PetscCall(DMCreateGlobalVector(op->dm, &op->primitive_variables_accum));
   PetscCall(VecZeroEntries(op->primitive_variables_accum));
 
-  if (CeedEnabled()) {
     Ceed                ceed         = CeedContext();
     CeedInt             pv_strides[] = {num_pv_comp, 1, num_pv_comp};
     CeedElemRestriction pv_restriction;
@@ -292,9 +206,6 @@ static PetscErrorCode AddOperatorPrimitiveVariables(Operator* op) {
           CeedOperatorSetField(source_suboperators[i], "primitive_variables", pv_restriction, CEED_BASIS_NONE, op->ceed.primitive_variables));
     }
     PetscCallCEED(CeedElemRestrictionDestroy(&pv_restriction));
-  } else {
-    PetscCall(PetscOperatorSetField(op->petsc.source, "primitive_variables", op->primitive_variables));
-  }
 
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -310,7 +221,6 @@ PetscErrorCode AddOperatorSourceVariables(Operator* op) {
   PetscCall(DMCreateGlobalVector(op->dm, &op->src_accum));
   PetscCall(VecZeroEntries(op->src_accum));
 
-  if (CeedEnabled()) {
     Ceed                ceed          = CeedContext();
     CeedInt             src_strides[] = {num_comp, 1, num_comp};
     CeedElemRestriction src_restriction;
@@ -330,7 +240,6 @@ PetscErrorCode AddOperatorSourceVariables(Operator* op) {
       PetscCallCEED(CeedOperatorSetField(source_suboperators[i], "sources", src_restriction, CEED_BASIS_NONE, op->ceed.ceed_src_inst));
     }
     PetscCallCEED(CeedElemRestrictionDestroy(&src_restriction));
-  }
 
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -388,7 +297,6 @@ PetscErrorCode CreateOperator(RDyConfig* config, DM domain_dm, RDyMesh* domain_m
   if (use_slope_reconstruction) {
     PetscCheck(config->physics.flow.well_balancing != WELL_BALANCING_HR, comm, PETSC_ERR_USER,
                "-second_order cannot be used with well_balancing = HR simultaneously (not yet implemented)");
-    if (CeedEnabled()) {
       // Limiter is ON by default when MUSCL is active.
       // Disable via YAML (numerics.no_limiter: true) or CLI (-no_limiter).
       PetscBool use_limiter = !config->numerics.no_limiter;
@@ -397,8 +305,6 @@ PetscErrorCode CreateOperator(RDyConfig* config, DM domain_dm, RDyMesh* domain_m
       if (no_limiter) use_limiter = PETSC_FALSE;
       (*operator)->ceed.use_slope_reconstruction = PETSC_TRUE;
       (*operator)->ceed.use_limiter              = use_limiter;
-    }
-    // PETSc reads config->numerics.second_order directly in CreatePetscSWEInteriorFluxOperator.
   }
   PetscCall(CreateOperatorSubOperators(*operator));
 
@@ -425,9 +331,6 @@ PetscErrorCode DestroyOperator(Operator** op) {
   MPI_Comm comm;
   PetscCall(PetscObjectGetComm((PetscObject)(*op)->dm, &comm));
 
-  PetscBool ceed_enabled = CeedEnabled();
-
-  if (ceed_enabled) {
     PetscCallCEED(CeedOperatorDestroy(&((*op)->ceed.flux)));
     PetscCallCEED(CeedOperatorDestroy(&((*op)->ceed.source)));
     PetscCallCEED(CeedVectorDestroy(&((*op)->ceed.u_local)));
@@ -460,20 +363,6 @@ PetscErrorCode DestroyOperator(Operator** op) {
     if ((*op)->ceed.ceed_src_accum) {
       PetscCallCEED(CeedVectorDestroy(&((*op)->ceed.ceed_src_accum)));
     }
-  } else {  // petsc
-    for (PetscInt b = 0; b < (*op)->num_boundaries; ++b) {
-      PetscCall(VecDestroy(&(*op)->petsc.boundary_values[b]));
-      PetscCall(VecDestroy(&(*op)->petsc.boundary_fluxes[b]));
-      PetscCall(VecDestroy(&(*op)->petsc.boundary_fluxes_accum[b]));
-    }
-    PetscFree((*op)->petsc.boundary_values);
-    PetscFree((*op)->petsc.boundary_fluxes);
-    PetscFree((*op)->petsc.boundary_fluxes_accum);
-    PetscCall(VecDestroy(&(*op)->petsc.external_sources));
-    PetscCall(VecDestroy(&(*op)->petsc.material_properties));
-    PetscCall(PetscOperatorDestroy(&(*op)->petsc.flux));
-    PetscCall(PetscOperatorDestroy(&(*op)->petsc.source));
-  }
   if ((*op)->flux_divergence) {
     PetscCall(VecDestroy(&(*op)->flux_divergence));
   }
@@ -502,7 +391,7 @@ PetscErrorCode DestroyOperator(Operator** op) {
 
 static inline CeedMemType MemTypeP2C(PetscMemType mem_type) { return PetscMemTypeDevice(mem_type) ? CEED_MEM_DEVICE : CEED_MEM_HOST; }
 
-static PetscErrorCode ApplyCeedOperator(Operator* op, PetscReal dt, Vec u_local, Vec f_global) {
+PetscErrorCode ApplyOperator(Operator* op, PetscReal dt, Vec u_local, Vec f_global) {
   PetscFunctionBegin;
 
   // update the timestep for the ceed operators if necessary
@@ -648,49 +537,6 @@ static PetscErrorCode ApplyCeedOperator(Operator* op, PetscReal dt, Vec u_local,
     PetscCall(VecRestoreArrayAndMemType(f_global, &f_global_ptr));
     PetscCall(VecRestoreArrayAndMemType(op->flux_divergence, &flux_div_ptr));
     PetscCall(VecRestoreArrayAndMemType(u_local, &u_local_ptr));
-  }
-
-  PetscFunctionReturn(PETSC_SUCCESS);
-}
-
-/// @brief The two PETSc operators (flux and source) are applied to fill up the global
-///        right hand side of the discretized equation
-/// @param [in] op         an Operator struct
-/// @param [in] dt         the time step
-/// @param [in] u_local    the solution Vec containing locally-owned and ghost cells
-/// @param [out] f_global  the global right hand side Vec to be evaluated at time t
-/// @return 0 on success, or a non-zero error code on failure
-static PetscErrorCode ApplyPetscOperator(Operator* op, PetscReal dt, Vec u_local, Vec f_global) {
-  PetscFunctionBegin;
-
-  // apply the composite PETSc flux operators
-  PetscCall(PetscOperatorApply(op->petsc.flux, dt, u_local, f_global));
-
-  // copy the flux divergences out of f_global for use with the source operator
-  PetscCall(VecCopy(f_global, op->flux_divergence));
-
-  // apply the composite PETSc source operators
-  PetscCall(PetscOperatorApply(op->petsc.source, dt, u_local, f_global));
-
-  // snapshot the external sources into src_inst for output
-  PetscCall(VecCopy(op->petsc.external_sources, op->src_inst));
-
-  PetscFunctionReturn(PETSC_SUCCESS);
-}
-
-/// Applies the operator to a local solution vector, storing the result in the
-/// given global vector.
-/// @param [inout] op       the operator to be applied to the solution vector
-/// @param [dt]    dt       the time step over which the operator is applied
-/// @param [in]    u_local  the local solution vector to which the operator is applied
-/// @param [inout] f_global the global vector storing the result of the application
-PetscErrorCode ApplyOperator(Operator* op, PetscReal dt, Vec u_local, Vec f_global) {
-  PetscFunctionBegin;
-
-  if (CeedEnabled()) {
-    PetscCall(ApplyCeedOperator(op, dt, u_local, f_global));
-  } else {
-    PetscCall(ApplyPetscOperator(op, dt, u_local, f_global));
   }
 
   PetscFunctionReturn(PETSC_SUCCESS);
@@ -857,11 +703,9 @@ static PetscErrorCode UpdateCeedCourantNumberDiagnostics(Operator* op) {
 
   CourantNumberDiagnostics* courant_num_diags = &op->diagnostics.courant_number;
 
-  if (CeedEnabled()) {
     // we need to extract the maximum courant number from the operator in the
     // CEED case; in the PETSc case it's already set for this process
     PetscCall(CeedFindMaxCourantNumber(op, comm, courant_num_diags));
-  }
 
   // reduce the courant diagnostics across all processes
   MPI_Allreduce(MPI_IN_PLACE, courant_num_diags, 1, MPI_COURANT_NUMBER_DIAGNOSTICS, MPI_MAX_COURANT_NUMBER, comm);
@@ -876,9 +720,7 @@ PetscErrorCode UpdateOperatorDiagnostics(Operator* op) {
   if (!op->diagnostics.updated) {
     // our PETSc operators should update diagnostics in-place, so we only need
     // to update things for CEED
-    if (CeedEnabled()) {
       PetscCall(UpdateCeedCourantNumberDiagnostics(op));
-    }
 
     // reduce courant diagnostics across all processes
     MPI_Comm comm;
@@ -950,24 +792,6 @@ static PetscErrorCode ExtractCeedOperatorBoundaryFluxes(Operator* op, RDyBoundar
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-static PetscErrorCode ExtractPetscOperatorBoundaryFluxes(Operator* op, RDyBoundary boundary, Vec vec, OperatorData* boundary_data) {
-  PetscFunctionBegin;
-
-  // get array pointer and copy out operator data
-  PetscReal* data;
-  PetscCall(VecGetArray(vec, &data));
-  PetscInt num_comp = boundary_data->num_components;
-  for (PetscInt c = 0; c < num_comp; ++c) {
-    for (PetscInt e = 0; e < boundary.num_edges; ++e) {
-      boundary_data->values[c][e] = data[num_comp * e + c];
-    }
-  }
-  // restore the array pointer immediately after copying
-  PetscCall(VecRestoreArray(vec, &data));
-
-  PetscFunctionReturn(PETSC_SUCCESS);
-}
-
 /// @brief Writes values directly into the CEED q_dirichlet vector for the given boundary,
 ///        filling components [comp_offset, comp_offset + num_comp) for each edge.
 ///        The source array @p values is in strided layout values[num_comp * e + c].
@@ -1013,32 +837,6 @@ static PetscErrorCode SetCeedOperatorBoundaryData(Operator* op, RDyBoundary boun
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/// @brief Writes values directly into the PETSc boundary_values vector for the given boundary,
-///        filling components [comp_offset, comp_offset + num_comp) for each edge.
-///        The source array @p values is in strided layout values[num_comp * e + c].
-/// @param [in] op          the operator whose boundary data is set
-/// @param [in] boundary    the boundary whose Dirichlet values are to be set
-/// @param [in] comp_offset the index of the first component to fill
-/// @param [in] num_comp    the number of components to fill
-/// @param [in] num_edges   the number of boundary edges
-/// @param [in] values      source values in strided layout values[num_comp * e + c]
-static PetscErrorCode SetPetscOperatorBoundaryData(Operator* op, RDyBoundary boundary, PetscInt comp_offset, PetscInt num_comp, PetscInt num_edges,
-                                                   PetscReal* values) {
-  PetscFunctionBegin;
-
-  PetscInt   total_comp = op->num_components;
-  PetscReal* data;
-  PetscCall(VecGetArray(op->petsc.boundary_values[boundary.index], &data));
-  for (PetscInt c = 0; c < num_comp; ++c) {
-    for (PetscInt e = 0; e < num_edges; ++e) {
-      data[total_comp * e + comp_offset + c] = values[num_comp * e + c];
-    }
-  }
-  PetscCall(VecRestoreArray(op->petsc.boundary_values[boundary.index], &data));
-
-  PetscFunctionReturn(PETSC_SUCCESS);
-}
-
 /// Sets a contiguous range of components [comp_offset, comp_offset + num_comp) of the
 /// operator's Dirichlet boundary values for the given boundary, reading from the flat
 /// strided array values[num_comp * e + c]. Writes directly into the underlying
@@ -1058,11 +856,7 @@ PetscErrorCode SetOperatorBoundaryValues(Operator* op, RDyBoundary boundary, Pet
   PetscCheck(boundary.num_edges == num_edges, comm, PETSC_ERR_USER,
              "num_edges (% " PetscInt_FMT ") does not match boundary.num_edges (% " PetscInt_FMT ")", num_edges, boundary.num_edges);
 
-  if (CeedEnabled()) {
-    PetscCall(SetCeedOperatorBoundaryData(op, boundary, comp_offset, num_comp, num_edges, values));
-  } else {
-    PetscCall(SetPetscOperatorBoundaryData(op, boundary, comp_offset, num_comp, num_edges, values));
-  }
+  PetscCall(SetCeedOperatorBoundaryData(op, boundary, comp_offset, num_comp, num_edges, values));
 
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -1108,31 +902,6 @@ static PetscErrorCode GetCeedOperatorBoundaryData(Operator* op, RDyBoundary boun
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/// @brief Reads values out of the PETSc boundary_values vector for the given boundary,
-///        extracting components [comp_offset, comp_offset + num_comp) for each edge.
-/// @param [in]  op          the operator whose boundary data is read
-/// @param [in]  boundary    the boundary whose Dirichlet values are read
-/// @param [in]  comp_offset the index of the first component to read
-/// @param [in]  num_comp    the number of components to read
-/// @param [in]  num_edges   the number of boundary edges
-/// @param [out] values      destination values in strided layout values[num_comp * e + c]
-static PetscErrorCode GetPetscOperatorBoundaryData(Operator* op, RDyBoundary boundary, PetscInt comp_offset, PetscInt num_comp, PetscInt num_edges,
-                                                   PetscReal* values) {
-  PetscFunctionBegin;
-
-  PetscInt           total_comp = op->num_components;
-  const PetscScalar* data;
-  PetscCall(VecGetArrayRead(op->petsc.boundary_values[boundary.index], &data));
-  for (PetscInt c = 0; c < num_comp; ++c) {
-    for (PetscInt e = 0; e < num_edges; ++e) {
-      values[num_comp * e + c] = data[total_comp * e + comp_offset + c];
-    }
-  }
-  PetscCall(VecRestoreArrayRead(op->petsc.boundary_values[boundary.index], &data));
-
-  PetscFunctionReturn(PETSC_SUCCESS);
-}
-
 /// Retrieves a contiguous range of components [comp_offset, comp_offset + num_comp) of
 /// the operator's Dirichlet boundary values for the given boundary, writing them into
 /// the flat strided array values[num_comp * e + c]. This is the read-side counterpart of
@@ -1153,11 +922,7 @@ PetscErrorCode GetOperatorBoundaryValues(Operator* op, RDyBoundary boundary, Pet
   PetscCheck(boundary.num_edges == num_edges, comm, PETSC_ERR_USER,
              "num_edges (% " PetscInt_FMT ") does not match boundary.num_edges (% " PetscInt_FMT ")", num_edges, boundary.num_edges);
 
-  if (CeedEnabled()) {
     PetscCall(GetCeedOperatorBoundaryData(op, boundary, comp_offset, num_comp, num_edges, values));
-  } else {
-    PetscCall(GetPetscOperatorBoundaryData(op, boundary, comp_offset, num_comp, num_edges, values));
-  }
 
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -1178,11 +943,7 @@ PetscErrorCode ExtractOperatorBoundaryFluxes(Operator* op, RDyBoundary* boundary
   PetscCall(CreateOperatorBoundaryData(op, *boundary, boundary_flux_data));
   boundary_flux_data->num_components = op->num_components;
 
-  if (CeedEnabled()) {
     PetscCall(ExtractCeedOperatorBoundaryFluxes(op, boundary, boundary_flux_data));
-  } else {  // petsc
-    PetscCall(ExtractPetscOperatorBoundaryFluxes(op, *boundary, op->petsc.boundary_fluxes_accum[boundary->index], boundary_flux_data));
-  }
 
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -1264,39 +1025,6 @@ static PetscErrorCode RestoreCeedSourceOperatorRegionData(Operator* op, RDyRegio
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-static PetscErrorCode GetPetscSourceOperatorRegionData(Operator* op, RDyRegion region, Vec vec, OperatorData* region_data) {
-  PetscFunctionBegin;
-
-  PetscReal* data;
-  PetscCall(VecGetArray(vec, &data));
-  PetscInt num_comp = region_data->num_components;
-  for (PetscInt c = 0; c < num_comp; ++c) {
-    for (PetscInt ce = 0; ce < region.num_owned_cells; ++ce) {
-      PetscInt owned_cell_id     = region.owned_cell_global_ids[ce];
-      region_data->values[c][ce] = data[num_comp * owned_cell_id + c];
-    }
-  }
-  region_data->array_pointer = data;
-
-  PetscFunctionReturn(PETSC_SUCCESS);
-}
-
-static PetscErrorCode RestorePetscSourceOperatorRegionData(Operator* op, RDyRegion region, Vec vec, OperatorData* region_data) {
-  PetscFunctionBegin;
-
-  PetscInt   num_comp = region_data->num_components;
-  PetscReal* data     = region_data->array_pointer;
-  for (PetscInt c = 0; c < num_comp; ++c) {
-    for (PetscInt ce = 0; ce < region.num_owned_cells; ++ce) {
-      PetscInt owned_cell_id             = region.owned_cell_global_ids[ce];
-      data[num_comp * owned_cell_id + c] = region_data->values[c][ce];
-    }
-  }
-  PetscCall(VecRestoreArray(vec, &data));
-
-  PetscFunctionReturn(PETSC_SUCCESS);
-}
-
 /// Provides read-write access to the operator's external source array data for
 /// a given region.
 /// @param [in]  op the operator for which data access is provided
@@ -1310,11 +1038,7 @@ PetscErrorCode GetOperatorRegionalExternalSource(Operator* op, RDyRegion region,
   PetscCall(CheckOperatorRegion(op, region, comm));
 
   PetscCall(CreateOperatorRegionData(op, region, op->num_components, source_data));
-  if (CeedEnabled()) {
     PetscCall(GetCeedSourceOperatorRegionData(op, region, "ext_src", source_data));
-  } else {  // petsc
-    PetscCall(GetPetscSourceOperatorRegionData(op, region, op->petsc.external_sources, source_data));
-  }
 
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -1332,11 +1056,7 @@ PetscErrorCode RestoreOperatorRegionalExternalSource(Operator* op, RDyRegion reg
   PetscCall(PetscObjectGetComm((PetscObject)op->dm, &comm));
   PetscCall(CheckOperatorRegion(op, region, comm));
 
-  if (CeedEnabled()) {
     PetscCallCEED(RestoreCeedSourceOperatorRegionData(op, region, "ext_src", source_data));
-  } else {
-    PetscCallCEED(RestorePetscSourceOperatorRegionData(op, region, op->petsc.external_sources, source_data));
-  }
   PetscCall(DestroyOperatorData(source_data));
 
   PetscFunctionReturn(PETSC_SUCCESS);
@@ -1359,11 +1079,7 @@ PetscErrorCode GetOperatorRegionalMaterialProperties(Operator* op, RDyRegion reg
   PetscCall(CheckOperatorRegion(op, region, comm));
 
   PetscCall(CreateOperatorRegionData(op, region, NUM_MATERIAL_PROPERTIES, property_data));
-  if (CeedEnabled()) {
     PetscCall(GetCeedSourceOperatorRegionData(op, region, "mat_props", property_data));
-  } else {
-    PetscCall(GetPetscSourceOperatorRegionData(op, region, op->petsc.material_properties, property_data));
-  }
 
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -1381,11 +1097,7 @@ PetscErrorCode RestoreOperatorRegionalMaterialProperties(Operator* op, RDyRegion
   PetscCall(PetscObjectGetComm((PetscObject)op->dm, &comm));
   PetscCall(CheckOperatorRegion(op, region, comm));
 
-  if (CeedEnabled()) {
     PetscCall(RestoreCeedSourceOperatorRegionData(op, region, "mat_props", property_data));
-  } else {
-    PetscCall(RestorePetscSourceOperatorRegionData(op, region, op->petsc.material_properties, property_data));
-  }
   PetscCall(DestroyOperatorData(property_data));
 
   PetscFunctionReturn(PETSC_SUCCESS);
@@ -1458,37 +1170,6 @@ static PetscErrorCode RestoreCeedSourceOperatorDomainData(Operator* op, const ch
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-static PetscErrorCode GetPetscSourceOperatorDomainData(Operator* op, Vec vec, OperatorData* domain_data) {
-  PetscFunctionBegin;
-
-  PetscReal* data;
-  PetscCall(VecGetArray(vec, &data));
-  PetscInt num_comp = domain_data->num_components;
-  for (PetscInt c = 0; c < num_comp; ++c) {
-    for (PetscInt i = 0; i < op->mesh->num_owned_cells; ++i) {
-      domain_data->values[c][i] = data[num_comp * i + c];
-    }
-  }
-  domain_data->array_pointer = data;
-
-  PetscFunctionReturn(PETSC_SUCCESS);
-}
-
-static PetscErrorCode RestorePetscSourceOperatorDomainData(Operator* op, Vec vec, OperatorData* domain_data) {
-  PetscFunctionBegin;
-
-  PetscInt   num_comp = domain_data->num_components;
-  PetscReal* data     = domain_data->array_pointer;
-  for (PetscInt c = 0; c < num_comp; ++c) {
-    for (PetscInt i = 0; i < op->mesh->num_owned_cells; ++i) {
-      data[num_comp * i + c] = domain_data->values[c][i];
-    }
-  }
-  PetscCall(VecRestoreArray(vec, &data));
-
-  PetscFunctionReturn(PETSC_SUCCESS);
-}
-
 /// Provides read-write access to the operator's external source array data for
 /// the entire domain.
 /// @param [in]  op the operator for which data access is provided
@@ -1500,11 +1181,7 @@ PetscErrorCode GetOperatorDomainExternalSource(Operator* op, OperatorData* sourc
   PetscCall(PetscObjectGetComm((PetscObject)op->dm, &comm));
 
   PetscCall(CreateOperatorDomainData(op, op->num_components, source_data));
-  if (CeedEnabled()) {
     PetscCall(GetCeedSourceOperatorDomainData(op, "ext_src", source_data));
-  } else {  // petsc
-    PetscCall(GetPetscSourceOperatorDomainData(op, op->petsc.external_sources, source_data));
-  }
 
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -1520,11 +1197,7 @@ PetscErrorCode RestoreOperatorDomainExternalSource(Operator* op, OperatorData* s
   MPI_Comm comm;
   PetscCall(PetscObjectGetComm((PetscObject)op->dm, &comm));
 
-  if (CeedEnabled()) {
     PetscCallCEED(RestoreCeedSourceOperatorDomainData(op, "ext_src", source_data));
-  } else {
-    PetscCallCEED(RestorePetscSourceOperatorDomainData(op, op->petsc.external_sources, source_data));
-  }
   PetscCall(DestroyOperatorData(source_data));
 
   PetscFunctionReturn(PETSC_SUCCESS);
@@ -1538,11 +1211,7 @@ PetscErrorCode GetOperatorDomainMaterialProperties(Operator* op, OperatorData* p
   PetscFunctionBegin;
 
   PetscCall(CreateOperatorDomainData(op, NUM_MATERIAL_PROPERTIES, property_data));
-  if (CeedEnabled()) {
     PetscCallCEED(GetCeedSourceOperatorDomainData(op, "mat_props", property_data));
-  } else {
-    PetscCall(GetPetscSourceOperatorDomainData(op, op->petsc.material_properties, property_data));
-  }
 
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -1555,11 +1224,7 @@ PetscErrorCode GetOperatorDomainMaterialProperties(Operator* op, OperatorData* p
 PetscErrorCode RestoreOperatorDomainMaterialProperties(Operator* op, OperatorData* property_data) {
   PetscFunctionBegin;
 
-  if (CeedEnabled()) {
     PetscCall(RestoreCeedSourceOperatorDomainData(op, "mat_props", property_data));
-  } else {
-    PetscCall(RestorePetscSourceOperatorDomainData(op, op->petsc.material_properties, property_data));
-  }
   PetscCall(DestroyOperatorData(property_data));
 
   PetscFunctionReturn(PETSC_SUCCESS);

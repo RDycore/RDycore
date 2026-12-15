@@ -7,18 +7,15 @@ find_program(H5DIFF h5diff REQUIRED
 set(rdycore_c_driver ${rdycore_driver})
 set(mms_c_driver ${mms_driver})
 
-# arguments for specific configurations ("basic" config has no options)
-set(ceed_args -ceed /cpu/self)
+# arguments for specific configurations (basic has no arguments)
 set(preload_args -preload)
 
 # Dirichlet BC test
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/ex2b_dirichlet_bc.yaml ${MESH_DIR}/planar_dam_10x5.msh
      DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
 foreach(np 1 2) # test on 1, 2 processes
-  foreach(config basic ceed)
-    foreach(lang ${supported_languages})
-      add_test(swe_roe_ex2b_dirichlet_bc_${lang}_np_${np}_${config} ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${rdycore_${lang}_driver} ex2b_dirichlet_bc.yaml ${${config}_args})
-    endforeach()
+  foreach(lang ${supported_languages})
+    add_test(swe_roe_ex2b_dirichlet_bc_${lang}_np_${np} ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${rdycore_${lang}_driver} ex2b_dirichlet_bc.yaml)
   endforeach()
 endforeach()
 
@@ -26,7 +23,7 @@ endforeach()
 # Additional tests for CGNS output
 foreach(np 1 2) # test on 1, 2 processes
   set(cgns_output_args -ts_monitor_solution cgns:output/ex2b-%d.cgns -viewer_cgns_batch_size 20 -ts_monitor_solution_interval 100)
-  foreach(config basic ceed preload)
+  foreach(config basic preload)
     foreach(lang ${supported_languages})
       add_test(swe_roe_ex2b_cgns_${lang}_np_${np}_${config} ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${rdycore_${lang}_driver} ex2b.yaml ${cgns_output_args} ${${config}_args})
     endforeach()
@@ -37,7 +34,7 @@ endforeach()
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/ex2b.yaml ${MESH_DIR}/planar_dam_10x5.msh
      DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
 foreach(np 1 2) # test on 1, 2 processes
-  foreach(config basic ceed preload)
+  foreach(config basic preload)
     foreach(lang ${supported_languages})
       foreach(chkpt_fmt binary hdf5)
         if (chkpt_fmt STREQUAL "binary")
@@ -76,7 +73,7 @@ file(COPY
      ${MATERIALS_DIR}/manning_grid5x10.${PETSC_ID_TYPE}.bin
      DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
 foreach(np 1 2) # test on 1, 2 processes
-  foreach(config basic ceed preload)
+  foreach(config basic preload)
     foreach(lang ${supported_languages})
       add_test(swe_roe_ex2b_ic_file_${lang}_np_${np}_${config} ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${rdycore_${lang}_driver} ex2b_ic_file.yaml ${${config}_args})
     endforeach()
@@ -87,7 +84,7 @@ endforeach()
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/ex2b-ensemble.yaml
      DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
 foreach(lang ${supported_languages})
-  foreach(config basic ceed preload)
+  foreach(config basic preload)
     add_test(swe_ensemble_${lang}_${config} ${MPIEXEC} ${MPIEXEC_FLAGS} -n 2 ${rdycore_${lang}_driver} ex2b-ensemble.yaml ${${config}_args})
   endforeach()
 endforeach()
@@ -100,7 +97,7 @@ file (COPY
       ${MATERIALS_DIR}/manning_four_mound_60x24.${PETSC_ID_TYPE}.bin
       DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
 foreach(np 1 2)
-  foreach(config basic ceed preload)
+  foreach(config basic preload)
     foreach(lang ${supported_languages})
       add_test(swe_roe_four_mounds_${lang}_np_${np}_${config} ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${rdycore_${lang}_driver} four_mounds_60x24.yaml ${${config}_args})
     endforeach()
@@ -189,7 +186,7 @@ file(COPY
      ${MATERIALS_DIR}/manning_grid5x10_mixed_elements.${PETSC_ID_TYPE}.bin
      DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
 foreach(np 1 2) # test on 1 processes
-  foreach(config basic ceed preload)
+  foreach(config basic preload)
     foreach(lang ${supported_languages})
       add_test(swe_roe_mixed_elements_ic_file_${lang}_np_${np}_${config} ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${rdycore_${lang}_driver} mixed_elements_ic_file.yaml ${${config}_args})
     endforeach()
@@ -228,7 +225,7 @@ file(COPY
      ${CONDITION_DIR}/Houston1km.rain.${PETSC_ID_TYPE}.bin
      DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
 foreach(np 1) # test on 1 processes
-  foreach(config basic ceed preload)
+  foreach(config basic preload)
     foreach(lang ${supported_languages})
       add_test(swe_roe_quad_tri_mesh_${lang}_np_${np}_${config} ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${rdycore_${lang}_driver} quad_tri_mesh.yaml -homogeneous_rain_files Houston1km.rain.${PETSC_ID_TYPE}.bin,Houston1km.rain.${PETSC_ID_TYPE}.bin -homogeneous_rain_region_ids 1,3 -homogeneous_bc_files Houston1km.bc.${PETSC_ID_TYPE}.bin,Houston1km.bc.${PETSC_ID_TYPE}.bin,Houston1km.bc.${PETSC_ID_TYPE}.bin -homogeneous_bc_region_ids   1,2,4 ${${config}_args})
     endforeach()

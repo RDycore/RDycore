@@ -467,7 +467,6 @@ PetscErrorCode AccumulateBoundaryFluxes(RDy rdy) {
   PetscReal dt = rdy->dt;
   rdy->time_series_data.boundary_fluxes.accumulated_time += dt;
 
-  if (CeedEnabled()) {
     Operator *op = rdy->operator;
 
     for (PetscInt b = 0; b < rdy->num_boundaries; ++b) {
@@ -496,9 +495,6 @@ PetscErrorCode AccumulateBoundaryFluxes(RDy rdy) {
         PetscCall(PrintCeedVector(boundary->flux_accumulated));
       }
     }
-  } else {
-    // For PETSc, the ApplyBoundaryFlux does the accumulation internally, so we don't need to do anything here.
-  }
 
   PetscFunctionReturn(PETSC_SUCCESS);
 }
@@ -510,18 +506,11 @@ static PetscErrorCode ResetAccumulatedBoundaryFluxes(RDy rdy) {
 
   rdy->time_series_data.boundary_fluxes.accumulated_time = 0.0;
 
-  if (CeedEnabled()) {
     for (PetscInt b = 0; b < rdy->num_boundaries; ++b) {
       RDyBoundary *boundary = &rdy->boundaries[b];
       CeedVector   vec      = boundary->flux_accumulated;
       PetscCallCEED(CeedVectorSetValue(vec, 0.0));
     }
-  } else {
-    Operator *op = rdy->operator;
-    for (PetscInt b = 0; b < rdy->num_boundaries; ++b) {
-      PetscCall(VecZeroEntries(op->petsc.boundary_fluxes_accum[b]));
-    }
-  }
 
   PetscFunctionReturn(PETSC_SUCCESS);
 }

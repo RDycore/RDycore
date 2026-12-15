@@ -89,7 +89,6 @@ PetscErrorCode CreateDM(RDy rdy) {
   PetscCall(DMSetType(rdy->dm, DMPLEX));
 
   // if we're using CEED, set Vec and Mat types based on the selected backend
-  if (CeedEnabled()) {
     VecType vec_type = NULL;
     PetscCall(GetCeedVecType(&vec_type));
     PetscCall(DMSetVecType(rdy->dm, vec_type));
@@ -99,7 +98,6 @@ PetscErrorCode CreateDM(RDy rdy) {
     else if (strstr(vec_type, VECKOKKOS)) mat_type = MATAIJKOKKOS;
     else mat_type = MATAIJ;
     PetscCall(DMSetMatType(rdy->dm, mat_type));
-  }
 
   PetscCall(DMPlexDistributeSetDefault(rdy->dm, PETSC_FALSE));
   PetscCall(DMSetRefineLevel(rdy->dm, 0));

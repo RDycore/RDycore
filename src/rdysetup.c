@@ -119,7 +119,7 @@ PetscErrorCode OverrideParameters(RDy rdy) {
     rdy->dt = ConvertTimeToSeconds(rdy->dt, rdy->config.time.unit);
   }
 
-  char ceed_resource[PETSC_MAX_PATH_LEN] = {0};
+  char ceed_resource[PETSC_MAX_PATH_LEN] = "/cpu/self";
   PetscOptionsBegin(rdy->comm, NULL, "RDycore options", "");
   {
     PetscCall(PetscOptionsReal("-dt", "time step size (seconds)", "", rdy->dt, &rdy->dt, NULL));
@@ -1188,9 +1188,8 @@ static PetscErrorCode OperatorRHSFunction(TS ts, PetscReal t, Vec U, Vec F, void
     PetscInt nstep;
     PetscCall(TSGetStepNumber(ts, &nstep));
 
-    const char* backend = (CeedEnabled()) ? "ceed" : "petsc";
     char        file[PETSC_MAX_PATH_LEN];
-    snprintf(file, PETSC_MAX_PATH_LEN, "F_%s_nstep%" PetscInt_FMT "_N%d.dat", backend, nstep, rdy->nproc);
+    snprintf(file, PETSC_MAX_PATH_LEN, "F_nstep%" PetscInt_FMT "_N%d.dat", nstep, rdy->nproc);
 
     PetscViewer viewer;
     PetscCall(PetscViewerASCIIOpen(PETSC_COMM_WORLD, file, &viewer));

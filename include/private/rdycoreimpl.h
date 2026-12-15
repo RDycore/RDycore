@@ -18,7 +18,6 @@
 // CEED initialization, availability, context, useful for creating CEED
 // sub-operators
 PETSC_INTERN PetscErrorCode SetCeedResource(char*);
-PETSC_INTERN PetscBool      CeedEnabled(void);
 PETSC_INTERN Ceed           CeedContext(void);
 PETSC_INTERN PetscErrorCode GetCeedVecType(VecType*);
 

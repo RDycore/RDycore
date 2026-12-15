@@ -5,9 +5,6 @@
 static char ceed_resource[PETSC_MAX_PATH_LEN] = {0};
 static Ceed ceed_context;
 
-/// returns true iff CEED is enabled
-PetscBool CeedEnabled(void) { return (ceed_context != NULL); }
-
 /// returns the global CEED context, which is only valid if CeedEnabled()
 /// returns PETSC_TRUE
 Ceed CeedContext(void) { return ceed_context; }
