@@ -3,7 +3,6 @@ find_program(H5DIFF h5diff REQUIRED
 set(amr_c_driver ${amr_driver})
 
 # arguments for specific configurations ("basic" config has no options)
-set(ceed_args -ceed /cpu/self)
 set(preload_args -preload)
 
 # AMR driver
