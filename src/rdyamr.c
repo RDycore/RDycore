@@ -679,6 +679,8 @@ PetscErrorCode RDyPerformAMR(RDy rdy) {
     Operator *op                      = rdy->operator;
     rdy->prim_vars_output.ceed_inst   = op->ceed.primitive_variables;
     rdy->prim_vars_output.ceed_accum  = op->ceed.primitive_variables_accum;
+    rdy->src_output.petsc_inst        = op->src_inst;
+    rdy->src_output.petsc_accum       = op->src_accum;
     rdy->src_output.ceed_inst         = op->ceed.ceed_src_inst;
     rdy->src_output.ceed_accum        = op->ceed.ceed_src_accum;
   }
