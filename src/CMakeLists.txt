@@ -27,7 +27,9 @@ set(RDYCORE_C_SOURCE_FILES
 )
 
 # generate <physics>_ceed.h headers inside each CEED operator implementation
-# directory so the JIT compilers have everything they need
+# directory so the JIT compilers have everything they need.
+# NOTE: the files must be generated in the SOURCE_DIR (not BINARY_DIR)
+# NOTE: so the JIT compiler can see them.
 foreach(physics swe;tracer;heat)
   string(TOUPPER ${physics} PHYSICS)
   configure_file(
