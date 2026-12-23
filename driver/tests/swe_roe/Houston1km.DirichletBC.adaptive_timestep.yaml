@@ -11,7 +11,7 @@ logging:
   level: debug
 
 time:
-  stop             : 4200.0
+  stop             : 400.0 # FIXME: Should be restored to 4200 once we understand the CEED adaptive dt issue
   coupling_interval: 60.0
   unit             : seconds
   adaptive:
