@@ -73,44 +73,41 @@ typedef struct Operator {
   // boundary conditions corresponding to boundaries
   RDyCondition *boundary_conditions;  // pointer to RDy-owned boundary_conditions array
 
-  // CEED backends
-  union {
-    struct {
-      // CEED flux and source operators (each composed of sub-operators, see
-      // CreateOperator in src/operator.c)
-      CeedOperator flux, source;
-      CeedOperator muscl_interior_flux;  // MUSCL interior sub-op applied separately (MPI-safe)
+  struct {
+    // CEED flux and source operators (each composed of sub-operators, see
+    // CreateOperator in src/operator.c)
+    CeedOperator flux, source;
+    CeedOperator muscl_interior_flux;  // MUSCL interior sub-op applied separately (MPI-safe)
 
-      // timestep last set on operators
-      PetscReal dt;
+    // timestep last set on operators
+    PetscReal dt;
 
-      // bookkeeping vectors
-      CeedVector u_local, rhs, sources;
+    // bookkeeping vectors
+    CeedVector u_local, rhs, sources;
 
-      // for well balancing
-      CeedVector   eta_vertices;
-      CeedOperator eta_vertices_operator;
+    // for well balancing
+    CeedVector   eta_vertices;
+    CeedOperator eta_vertices_operator;
 
-      // domain-wide flux_divergence vector;
-      CeedVector flux_divergence;
+    // domain-wide flux_divergence vector;
+    CeedVector flux_divergence;
 
-      // MUSCL slope reconstruction data (only allocated when use_slope_reconstruction is true)
-      PetscBool    use_slope_reconstruction;
-      PetscBool    use_limiter;                 // minmod limiter (default on with -second_order)
-      PetscScalar *grad_h, *grad_hu, *grad_hv;  // [num_cells * 2]: [c*2+0]=dq/dx, [c*2+1]=dq/dy
-      PetscReal   *ls_grad_coeffs;              // [num_internal_edges * 4]: precomputed LS gradient coefficients
-      CeedVector   q_reconstructed;             // [num_owned_internal_edges * 6]: h_L,hu_L,hv_L,h_R,hu_R,hv_R
+    // MUSCL slope reconstruction data (only allocated when use_slope_reconstruction is true)
+    PetscBool    use_slope_reconstruction;
+    PetscBool    use_limiter;                 // minmod limiter (default on with -second_order)
+    PetscScalar *grad_h, *grad_hu, *grad_hv;  // [num_cells * 2]: [c*2+0]=dq/dx, [c*2+1]=dq/dy
+    PetscReal   *ls_grad_coeffs;              // [num_internal_edges * 4]: precomputed LS gradient coefficients
+    CeedVector   q_reconstructed;             // [num_owned_internal_edges * 6]: h_L,hu_L,hv_L,h_R,hu_R,hv_R
 
-      // domain-wide primitive variables vector (current step, output from source Q-function)
-      CeedVector primitive_variables;
-      // domain-wide primitive variables accumulation vector (dt-weighted sum)
-      CeedVector primitive_variables_accum;
+    // domain-wide primitive variables vector (current step, output from source Q-function)
+    CeedVector primitive_variables;
+    // domain-wide primitive variables accumulation vector (dt-weighted sum)
+    CeedVector primitive_variables_accum;
 
-      // instantaneous external source snapshot and accumulation for time-averaged source output
-      CeedVector ceed_src_inst;   // instantaneous source snapshot
-      CeedVector ceed_src_accum;  // running sum for time averaging
-    } ceed;
-  };
+    // instantaneous external source snapshot and accumulation for time-averaged source output
+    CeedVector src_inst;   // instantaneous source snapshot
+    CeedVector src_accum;  // running sum for time averaging
+  } ceed;
 
   // domain-wide flux divergence data
   Vec flux_divergence;

@@ -225,10 +225,10 @@ PetscErrorCode AddOperatorSourceVariables(Operator* op) {
     CeedInt             src_strides[] = {num_comp, 1, num_comp};
     CeedElemRestriction src_restriction;
     PetscCallCEED(CeedElemRestrictionCreateStrided(ceed, num_owned_cells, 1, num_comp, num_owned_cells * num_comp, src_strides, &src_restriction));
-    PetscCallCEED(CeedElemRestrictionCreateVector(src_restriction, &op->ceed.ceed_src_inst, NULL));
-    PetscCallCEED(CeedElemRestrictionCreateVector(src_restriction, &op->ceed.ceed_src_accum, NULL));
-    PetscCallCEED(CeedVectorSetValue(op->ceed.ceed_src_inst, 0.0));
-    PetscCallCEED(CeedVectorSetValue(op->ceed.ceed_src_accum, 0.0));
+    PetscCallCEED(CeedElemRestrictionCreateVector(src_restriction, &op->ceed.src_inst, NULL));
+    PetscCallCEED(CeedElemRestrictionCreateVector(src_restriction, &op->ceed.src_accum, NULL));
+    PetscCallCEED(CeedVectorSetValue(op->ceed.src_inst, 0.0));
+    PetscCallCEED(CeedVectorSetValue(op->ceed.src_accum, 0.0));
 
     // wire ceed_src_inst as the permanent backing vector for the "sources" field
     // in all source sub-operators (mirrors AddOperatorPrimitiveVariables pattern)
@@ -237,7 +237,7 @@ PetscErrorCode AddOperatorSourceVariables(Operator* op) {
     PetscCallCEED(CeedOperatorCompositeGetNumSub(op->ceed.source, &num_source_suboperators));
     PetscCallCEED(CeedOperatorCompositeGetSubList(op->ceed.source, &source_suboperators));
     for (CeedInt i = 0; i < num_source_suboperators; ++i) {
-      PetscCallCEED(CeedOperatorSetField(source_suboperators[i], "sources", src_restriction, CEED_BASIS_NONE, op->ceed.ceed_src_inst));
+      PetscCallCEED(CeedOperatorSetField(source_suboperators[i], "sources", src_restriction, CEED_BASIS_NONE, op->ceed.src_inst));
     }
     PetscCallCEED(CeedElemRestrictionDestroy(&src_restriction));
 
@@ -357,11 +357,11 @@ PetscErrorCode DestroyOperator(Operator** op) {
     if ((*op)->ceed.primitive_variables_accum) {
       PetscCallCEED(CeedVectorDestroy(&((*op)->ceed.primitive_variables_accum)));
     }
-    if ((*op)->ceed.ceed_src_inst) {
-      PetscCallCEED(CeedVectorDestroy(&((*op)->ceed.ceed_src_inst)));
+    if ((*op)->ceed.src_inst) {
+      PetscCallCEED(CeedVectorDestroy(&((*op)->ceed.src_inst)));
     }
-    if ((*op)->ceed.ceed_src_accum) {
-      PetscCallCEED(CeedVectorDestroy(&((*op)->ceed.ceed_src_accum)));
+    if ((*op)->ceed.src_accum) {
+      PetscCallCEED(CeedVectorDestroy(&((*op)->ceed.src_accum)));
     }
   if ((*op)->flux_divergence) {
     PetscCall(VecDestroy(&(*op)->flux_divergence));
