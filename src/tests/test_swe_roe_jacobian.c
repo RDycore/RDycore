@@ -1,7 +1,9 @@
 // Unit tests for the analytic Jacobians used by the fully implicit SWE solver:
 //   - SWERiemannFluxJacobian_Roe (src/swe/swe_roe_flux_jacobian_ceed.h)
+//   - SWERiemannFluxJacobian with the HLLC flux (src/swe/swe_hllc_flux_jacobian_ceed.h), checked
+//     against SWERiemannFlux_HLLC and the HLLC boundary Q-functions
 //   - SWEEdgeFluxJacobian_HydroRecon / _AugmentedRoe (src/swe/swe_edge_flux_jacobian_ceed.h),
-//     checked against the residual Q-functions SWEFlux_HydroRecon_Roe / SWEFlux_AugmentedRoe
+//     checked against the residual Q-functions SWEFlux_HydroRecon_Roe / _HLLC / SWEFlux_AugmentedRoe
 //   - SWESourceJacobian, SWEReflectingStateJacobian, SWECriticalOutflowStateJacobian
 //     (src/swe/swe_sources_jacobian_ceed.h)
 // The references are (a) the residual kernels themselves (flux values must match
@@ -293,7 +295,10 @@ static void TestBoundaryJacobianVsFD(void **state) {
 static CeedInt    augroe_positivity = 0;
 static CeedScalar augroe_h_wet      = 0.0;  // dry band of the blended augmented Roe flux (0: off)
 static CeedScalar augroe_sonic_band = 0.0;  // sonic band of the augmented Roe flux (0: off)
-static CeedScalar hr_h_wet          = 0.0;  // dry band of the blended HR Roe flux (0: off)
+static CeedScalar hr_h_wet          = 0.0;  // dry band of the blended HR flux (0: off)
+
+// Riemann solver of the HR edge (scheme 1)
+static RiemannFluxType hr_flux_type = RIEMANN_FLUX_ROE;
 
 static void EdgeFluxesFromQFunction(int scheme, SWEState qL, SWEState qR, PetscReal zL, PetscReal zR, PetscReal sn, PetscReal cn, PetscReal h_anuga,
                                     PetscReal GL[3], PetscReal GR[3]) {
@@ -311,7 +316,8 @@ static void EdgeFluxesFromQFunction(int scheme, SWEState qL, SWEState qR, PetscR
   CeedScalar         cl[3], cr[3], fl[3], cnum[2];
   const CeedScalar  *in[3]  = {geom, ql, qr};
   CeedScalar        *out[4] = {cl, cr, fl, cnum};
-  if (scheme == 1) SWEFlux_HydroRecon_Roe(&ctx, 1, in, out);
+  if (scheme == 1 && hr_flux_type == RIEMANN_FLUX_HLLC) SWEFlux_HydroRecon_HLLC(&ctx, 1, in, out);
+  else if (scheme == 1) SWEFlux_HydroRecon_Roe(&ctx, 1, in, out);
   else SWEFlux_AugmentedRoe(&ctx, 1, in, out);
   for (int i = 0; i < 3; i++) {
     GL[i] = -cl[i];
@@ -321,7 +327,7 @@ static void EdgeFluxesFromQFunction(int scheme, SWEState qL, SWEState qR, PetscR
 
 static void EdgeJacobian(int scheme, SWEState qL, SWEState qR, PetscReal zL, PetscReal zR, PetscReal sn, PetscReal cn, PetscReal h_anuga,
                          PetscReal GL[3], PetscReal GR[3], PetscReal J[4][3][3]) {
-  if (scheme == 1) SWEEdgeFluxJacobian_HydroRecon(G, TINY_H, h_anuga, qL, qR, zL, zR, sn, cn, hr_h_wet, GL, GR, J);
+  if (scheme == 1) SWEEdgeFluxJacobian_HydroRecon(hr_flux_type, G, TINY_H, h_anuga, qL, qR, zL, zR, sn, cn, hr_h_wet, GL, GR, J);
   else SWEEdgeFluxJacobian_AugmentedRoe(G, TINY_H, h_anuga, qL, qR, zL, zR, sn, cn, augroe_positivity, augroe_sonic_band, augroe_h_wet, GL, GR, J);
 }
 
@@ -356,8 +362,10 @@ static void TestEdgeSchemeJacobianVsFD(int scheme) {
       for (PetscInt side = 0; side < 2; side++) {
         for (PetscInt k = 0; k < 3; k++) {
           total++;
-          SWEState  q   = side ? qR : qL;
-          PetscReal x   = GetComp(q, k);
+          SWEState  q = side ? qR : qL;
+          PetscReal x = GetComp(q, k);
+          // at a dry side the HLLC flux can grow like h^(3/2), so differences are only O(sqrt(eps)) accurate
+          if (scheme == 1 && hr_flux_type == RIEMANN_FLUX_HLLC && k == 0 && x == 0.0) continue;
           PetscReal eps = 1e-6 * fmax(1.0, fabs(x)) * (k == 0 ? fmax(q.h, 1e-3) : 1.0);
           SWEState  qp = q, qm = q;
           SetComp(&qp, k, x + eps);
@@ -627,7 +635,7 @@ static void TestHydroReconFlatBedIsRoe(void **state) {
     RandomWetState(&qR);
     PetscReal theta = RandRange(0.0, 2.0 * PETSC_PI), sn = sin(theta), cn = cos(theta), z = RandRange(-1.0, 1.0);
     PetscReal GL[3], GR[3], J[4][3][3], GL0[3], GR0[3], J0[4][3][3];
-    SWEEdgeFluxJacobian_HydroRecon(G, TINY_H, 0.0, qL, qR, z, z, sn, cn, 0.0, GL, GR, J);
+    SWEEdgeFluxJacobian_HydroRecon(RIEMANN_FLUX_ROE, G, TINY_H, 0.0, qL, qR, z, z, sn, cn, 0.0, GL, GR, J);
     SWEEdgeFluxJacobian_Roe(G, TINY_H, 0.0, qL, qR, sn, cn, GL0, GR0, J0);
     for (int k = 0; k < 4; k++)
       for (int i = 0; i < 3; i++)
@@ -636,7 +644,7 @@ static void TestHydroReconFlatBedIsRoe(void **state) {
 }
 
 // PETSc twin of the HR edge (ApplyInteriorFluxHR in swe_petsc.c): the cell velocities go
-// straight to the PETSc Roe solver; G_K = F + (g/2)(h_K^2 - h*_K^2)(0, cn, sn)
+// straight to the PETSc Riemann solver; G_K = F + (g/2)(h_K^2 - h*_K^2)(0, cn, sn)
 static void HydroReconFluxesPetsc(SWEState qL, SWEState qR, PetscReal zL, PetscReal zR, PetscReal sn, PetscReal cn, PetscReal h_anuga,
                                   PetscReal h_wet, PetscReal GL[3], PetscReal GR[3]) {
   PetscReal z_max = fmax(zL, zR), hLr = fmax(0.0, qL.h + zL - z_max), hRr = fmax(0.0, qR.h + zR - z_max);
@@ -647,11 +655,13 @@ static void HydroReconFluxesPetsc(SWEState qL, SWEState qR, PetscReal zL, PetscR
   if (hLr > TINY_H || hRr > TINY_H) {
     PetscReal amax;
     if (h_wet > TINY_H) {
-      ComputeSWERoeFluxBlendedPointwise(hLr, uL, vL, hRr, uR, vR, sn, cn, TINY_H, h_wet, F, &amax);
+      ComputeSWEFluxBlendedPointwise(hr_flux_type == RIEMANN_FLUX_HLLC ? RIEMANN_HLLC : RIEMANN_ROE, hLr, uL, vL, hRr, uR, vR, sn, cn, TINY_H, h_wet,
+                                     F, &amax);
     } else {
       PetscReal        h_l = hLr, h_r = hRr, hu0 = 0.0;
       RiemannStateData L = {1, &h_l, &hu0, &hu0, &uL, &vL}, R = {1, &h_r, &hu0, &hu0, &uR, &vR};
-      ComputeSWERoeFlux(&L, &R, &sn, &cn, F, &amax);
+      if (hr_flux_type == RIEMANN_FLUX_HLLC) ComputeSWEHLLCFlux(&L, &R, &sn, &cn, TINY_H, F, &amax);
+      else ComputeSWERoeFlux(&L, &R, &sn, &cn, F, &amax);
     }
   }
   PetscReal cL = 0.5 * G * (qL.h * qL.h - hLr * hLr), cR = 0.5 * G * (qR.h * qR.h - hRr * hRr);
@@ -666,7 +676,8 @@ static void HydroReconFluxesPetsc(SWEState qL, SWEState qR, PetscReal zL, PetscR
 // Checks the HR Jacobian (dry band h_wet; 0: off) against the PETSc HR residual.
 // band_states: put the left surface just above the right bed so that h*_L lies in (tiny_h, h_wet).
 static void CheckHydroReconPetscVariantVsFD(PetscReal h_anuga, PetscReal h_wet, PetscBool band_states) {
-  int checked = 0, total = 0;
+  const PetscReal tol     = band_states ? 1e-5 : 1e-6;  // the differences are less accurate at small h*
+  int             checked = 0, total = 0;
   for (int trial = 0; trial < 300; trial++) {
     SWEState qL, qR;
     RandomWetState(&qL);
@@ -676,7 +687,7 @@ static void CheckHydroReconPetscVariantVsFD(PetscReal h_anuga, PetscReal h_wet, 
     else if (trial % 9 == 0) qR = (SWEState){0.0, 0.0, 0.0};
     PetscReal theta = RandRange(0.0, 2.0 * PETSC_PI), sn = sin(theta), cn = cos(theta);
     PetscReal GL[3], GR[3], GL0[3], GR0[3], J[4][3][3];
-    SWEEdgeFluxJacobian_HydroRecon(G, TINY_H, h_anuga, qL, qR, zL, zR, sn, cn, h_wet, GL, GR, J);
+    SWEEdgeFluxJacobian_HydroRecon(hr_flux_type, G, TINY_H, h_anuga, qL, qR, zL, zR, sn, cn, h_wet, GL, GR, J);
     HydroReconFluxesPetsc(qL, qR, zL, zR, sn, cn, h_anuga, h_wet, GL0, GR0);
     for (int i = 0; i < 3; i++)
       assert_true(fabs(GL[i] - GL0[i]) <= 1e-12 * fmax(1.0, fabs(GL0[i])) && fabs(GR[i] - GR0[i]) <= 1e-12 * fmax(1.0, fabs(GR0[i])));
@@ -685,6 +696,8 @@ static void CheckHydroReconPetscVariantVsFD(PetscReal h_anuga, PetscReal h_wet, 
         total++;
         SWEState  q = side ? qR : qL, qp = q, qm = q;
         PetscReal x = GetComp(q, k), eps = 1e-6 * fmax(1.0, fabs(x)) * (k == 0 ? fmax(q.h, 1e-3) : 1.0);
+        if (band_states) eps *= 0.1;                                            // resolve the curvature of the flux and of w(h*) over the band
+        if (hr_flux_type == RIEMANN_FLUX_HLLC && k == 0 && x == 0.0) continue;  // as in TestEdgeSchemeJacobianVsFD
         SetComp(&qp, k, x + eps);
         SetComp(&qm, k, x - eps);
         PetscReal GLp[3], GRp[3], GLm[3], GRm[3];
@@ -699,7 +712,7 @@ static void CheckHydroReconPetscVariantVsFD(PetscReal h_anuga, PetscReal h_wet, 
         checked++;
         for (int i = 0; i < 3; i++) {
           PetscReal fdL = (GLp[i] - GLm[i]) / (2.0 * eps), fdR = (GRp[i] - GRm[i]) / (2.0 * eps);
-          if (fabs(fdL - J[side][i][k]) > 1e-6 * fmax(1.0, fabs(fdL)) || fabs(fdR - J[2 + side][i][k]) > 1e-6 * fmax(1.0, fabs(fdR))) {
+          if (fabs(fdL - J[side][i][k]) > tol * fmax(1.0, fabs(fdL)) || fabs(fdR - J[2 + side][i][k]) > tol * fmax(1.0, fabs(fdR))) {
             print_message("PETSc HR Jacobian mismatch: side %d row %d col %d\n", (int)side, i, (int)k);
             fail();
           }
@@ -751,6 +764,126 @@ static void TestHydroReconDryBandVsFD(void **state) {
   CheckHydroReconPetscVariantVsFD(0.05, 1.0e-3, PETSC_FALSE);
 }
 
+// hydrostatic reconstruction with the HLLC flux: the checks above for both backends' residuals,
+// with and without the dry band
+static void TestHydroReconHLLCVsFD(void **state) {
+  hr_flux_type = RIEMANN_FLUX_HLLC;
+  TestEdgeSchemeJacobianVsFD(1);
+  CheckHydroReconPetscVariantVsFD(0.05, 0.0, PETSC_FALSE);
+  CheckHydroReconPetscVariantVsFD(0.05, 1.0e-3, PETSC_TRUE);
+  CheckHydroReconPetscVariantVsFD(0.05, 1.0e-3, PETSC_FALSE);
+  TestHydroReconCeedPetscParity(state);
+  hr_flux_type = RIEMANN_FLUX_ROE;
+}
+
+static void HLLCFlux(SWEState qL, SWEState qR, PetscReal sn, PetscReal cn, PetscReal flux[3], PetscReal *amax) {
+  SWERiemannFlux_HLLC(G, TINY_H, 0.0, qL, qR, sn, cn, flux, amax);
+}
+
+// properties of the HLLC flux: F(U, U) is the physical flux; swapping the sides and reversing the
+// normal negates it; a supersonic flow gets the upwind flux; a stationary shear wave is kept (no
+// tangential momentum flux); a side with zero depth is allowed; the mass flux out of a side never
+// exceeds its depth times the largest wave speed
+static void TestHLLCFluxProperties(void **state) {
+  for (int trial = 0; trial < 1000; trial++) {
+    SWEState qL, qR;
+    RandomWetState(&qL);
+    RandomWetState(&qR);
+    if (trial % 9 == 0) qR = (SWEState){0.0, 0.0, 0.0};
+    PetscReal theta = RandRange(0.0, 2.0 * PETSC_PI), sn = sin(theta), cn = cos(theta), F[3], Fr[3], amax;
+
+    PetscReal un = (qL.hu * cn + qL.hv * sn) / qL.h, p = 0.5 * G * qL.h * qL.h;
+    PetscReal Fn[3] = {qL.h * un, qL.hu * un + p * cn, qL.hv * un + p * sn};
+    HLLCFlux(qL, qL, sn, cn, F, &amax);
+    for (int i = 0; i < 3; i++) assert_true(fabs(F[i] - Fn[i]) <= 1e-12 * fmax(1.0, fabs(Fn[i])));
+    assert_true(fabs(amax - (fabs(un) + sqrt(G * qL.h))) <= 1e-12 * amax);
+
+    HLLCFlux(qL, qR, sn, cn, F, &amax);
+    HLLCFlux(qR, qL, -sn, -cn, Fr, &amax);
+    for (int i = 0; i < 3; i++) assert_true(isfinite(F[i]) && fabs(F[i] + Fr[i]) <= 1e-11 * fmax(1.0, fabs(F[i])));
+    assert_true(F[0] <= qL.h * amax * (1.0 + 1e-12) && F[0] >= -qR.h * amax * (1.0 + 1e-12));
+
+    // supersonic flow from left to right
+    PetscReal s  = 10.0 + 2.0 * sqrt(G * 3.0);
+    SWEState  sL = {qL.h, qL.hu + qL.h * s * cn, qL.hv + qL.h * s * sn}, sR = {qR.h, qR.hu + qR.h * s * cn, qR.hv + qR.h * s * sn};
+    if (qR.h > 0.0) {
+      un = (sL.hu * cn + sL.hv * sn) / sL.h;
+      HLLCFlux(sL, sR, sn, cn, F, &amax);
+      PetscReal Fs[3] = {sL.h * un, sL.hu * un + p * cn, sL.hv * un + p * sn};
+      for (int i = 0; i < 3; i++) assert_true(fabs(F[i] - Fs[i]) <= 1e-12 * fmax(1.0, fabs(Fs[i])));
+    }
+
+    // stationary shear wave: equal depths, tangential velocities only
+    PetscReal h = qL.h, utl = RandRange(-3.0, 3.0), utr = RandRange(-3.0, 3.0);
+    HLLCFlux((SWEState){h, -h * utl * sn, h * utl * cn}, (SWEState){h, -h * utr * sn, h * utr * cn}, sn, cn, F, &amax);
+    assert_true(fabs(F[0]) <= 1e-12 * amax * h && fabs(F[2] * cn - F[1] * sn) <= 1e-11 * fmax(1.0, h));
+  }
+}
+
+// Evaluates a HLLC boundary Q-function (0 Dirichlet, 1 reflecting, 2 critical outflow) with w_L = 1,
+// or its Jacobian Q-function
+static void HLLCBoundary(int type, PetscBool jacobian, SWEState qL, SWEState qD, PetscReal sn, PetscReal cn, CeedScalar *result) {
+  struct SWEContext_ ctx     = {.dtime = 1.0, .tiny_h = TINY_H, .h_anuga_regular = 1e-3, .gravity = G, .outflow_band = 0.1};
+  CeedScalar         geom[5] = {sn, cn, 1.0, 0.0, 0.0}, eta[1] = {0.0}, ql[3] = {qL.h, qL.hu, qL.hv}, qd[3] = {qD.h, qD.hu, qD.hv};
+  CeedScalar         inst[3], cnum[1];
+  if (jacobian) {
+    const CeedScalar *in[3]  = {geom, ql, qd};
+    CeedScalar       *out[1] = {result};
+    if (type == 0) SWEBoundaryFluxJacobian_Dirichlet_HLLC(&ctx, 1, in, out);
+    else if (type == 1) SWEBoundaryFluxJacobian_Reflecting_HLLC(&ctx, 1, in, out);
+    else SWEBoundaryFluxJacobian_Outflow_HLLC(&ctx, 1, in, out);
+  } else {
+    const CeedScalar *in[5]  = {geom, ql, eta, eta, qd};
+    CeedScalar       *out[3] = {result, inst, cnum};
+    if (type == 0) SWEBoundaryFlux_Dirichlet_HLLC(&ctx, 1, in, out);
+    else if (type == 1) SWEBoundaryFlux_Reflecting_HLLC(&ctx, 1, in, out);
+    else SWEBoundaryFlux_Outflow_HLLC(&ctx, 1, in, out);
+  }
+}
+
+// HLLC boundary fluxes: a reflecting wall lets no mass through, and the Jacobian Q-functions agree
+// with central differences of the flux Q-functions
+static void TestHLLCBoundaryJacobianVsFD(void **state) {
+  for (int type = 0; type < 3; type++) {
+    int checked = 0, total = 0;
+    for (int trial = 0; trial < 400; trial++) {
+      SWEState qL, qD;
+      RandomWetState(&qL);
+      RandomWetState(&qD);
+      if (trial % 9 == 0) qD = (SWEState){0.0, 0.0, 0.0};
+      PetscReal  theta = RandRange(0.0, 2.0 * PETSC_PI), sn = sin(theta), cn = cos(theta);
+      CeedScalar f0[3], J[9];
+      HLLCBoundary(type, PETSC_FALSE, qL, qD, sn, cn, f0);
+      HLLCBoundary(type, PETSC_TRUE, qL, qD, sn, cn, J);
+      if (type == 1) assert_true(fabs(f0[0]) <= 1e-12 * fmax(1.0, fabs(qL.hu) + fabs(qL.hv)));
+      for (PetscInt k = 0; k < 3; k++) {
+        total++;
+        PetscReal  x = GetComp(qL, k), eps = 1e-6 * fmax(1.0, fabs(x)) * (k == 0 ? fmax(qL.h, 1e-3) : 1.0);
+        SWEState   qp = qL, qm = qL;
+        CeedScalar fp[3], fm[3];
+        SetComp(&qp, k, x + eps);
+        SetComp(&qm, k, x - eps);
+        HLLCBoundary(type, PETSC_FALSE, qp, qD, sn, cn, fp);
+        HLLCBoundary(type, PETSC_FALSE, qm, qD, sn, cn, fm);
+        PetscBool kink = PETSC_FALSE;
+        for (int i = 0; i < 3; i++)
+          if (fabs((fp[i] - f0[i]) - (f0[i] - fm[i])) / eps > 1e-4 * fmax(1.0, fabs((fp[i] - f0[i]) / eps))) kink = PETSC_TRUE;
+        if (kink) continue;
+        checked++;
+        for (int i = 0; i < 3; i++) {
+          PetscReal fd = (fp[i] - fm[i]) / (2.0 * eps);
+          if (fabs(fd - J[3 * i + k]) > 1e-6 * fmax(1.0, fabs(fd))) {
+            print_message("HLLC boundary %d Jacobian mismatch: row %d col %d: analytic %.12e, FD %.12e\n", type, i, (int)k, J[3 * i + k], fd);
+            fail();
+          }
+        }
+      }
+    }
+    print_message("HLLC boundary %d Jacobian: %d of %d columns checked against FD\n", type, checked, total);
+    assert_true(checked > total / 2);
+  }
+}
+
 static int    argc_ = 0;
 static char **argv_ = NULL;
 
@@ -768,6 +901,8 @@ int main(int argc, char *argv[]) {
       cmocka_unit_test(TestAugmentedRoeDryBandVsFD),   cmocka_unit_test(TestHydroReconPetscVariantVsFD),
       cmocka_unit_test(TestHydroReconDryBandVsFD),     cmocka_unit_test(TestHydroReconCeedPetscParity),
       cmocka_unit_test(TestAugmentedRoeSonicBandVsFD), cmocka_unit_test(TestCriticalOutflowBandVsFD),
+      cmocka_unit_test(TestHydroReconHLLCVsFD),        cmocka_unit_test(TestHLLCFluxProperties),
+      cmocka_unit_test(TestHLLCBoundaryJacobianVsFD),
   };
   return cmocka_run_group_tests(tests, Setup, Teardown);
 }

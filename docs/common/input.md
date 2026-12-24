@@ -400,7 +400,7 @@ RDycore. The parameters that define these discretizations are
 
   The implicit methods solve the flow equations with Newton's method and an
   analytic Jacobian on both the PETSc and the CEED backends. They currently
-  require `riemann: roe`, first-order spatial reconstruction, `well_balancing`
+  require `riemann: roe` or `hllc`, first-order spatial reconstruction, `well_balancing`
   `none`, `hydrostatic_reconstruction` or `augmented_roe`, no sediment, salinity
   or heat, and a fixed time step. They use the `fully_implicit` source method and
   a non-zero `h_anuga_reg_parameter` by default (see `physics`). Useful options:
@@ -411,8 +411,11 @@ RDycore. The parameters that define these discretizations are
   default `1e-5` m; see the [theory guide](../theory/augmented_roe.md)), and the PETSc `-snes_*`,
   `-ksp_*` and `-pc_*` options.
 * `riemann`: determines the form of the Riemann solver used for the shallow
-  water equations. Can be `roe` for the Roe solver or `hllc` for the HLLC solver.
-  Currently, only `roe` is implemented. Default value: `roe`
+  water equations. Can be `roe` for the Roe solver, `upwind_roe` for a variant that
+  upwinds tracers, or `hllc` for the HLLC solver. `hllc` requires `well_balancing:
+  hydrostatic_reconstruction`, first-order spatial reconstruction, and no sediment,
+  salinity or heat; it replaces the Roe flux on interior and boundary edges, for
+  explicit and implicit temporal methods. Default value: `roe`
 
 ## `output`
 

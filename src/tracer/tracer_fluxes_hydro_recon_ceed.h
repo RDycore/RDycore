@@ -118,6 +118,8 @@ CEED_QFUNCTION_HELPER int TracerFlux_HydroRecon(void *ctx, CeedInt Q, const Ceed
             TracerRiemannFlux_Roe(gravity, tiny_h, qL_rec, qR_rec, geom[HR_INTERIOR_SN][i], geom[HR_INTERIOR_CN][i], flow_ndof, tracer_ndof, flux,
                                   &amax);
             break;
+          default:
+            return 1;
         }
       }
 

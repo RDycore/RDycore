@@ -301,8 +301,13 @@ static PetscErrorCode CreateBoundaryFluxQFunction(Ceed ceed, const RDyConfig con
             PetscCallCEED(CeedQFunctionCreateInterior(ceed, 1, SWEBoundaryFlux_Dirichlet_Roe, SWEBoundaryFlux_Dirichlet_Roe_loc, qf));
             PetscCall(CreateSWEQFunctionContext(ceed, config, &qf_context));
             break;
+          case RIEMANN_HLLC:
+            PetscCallCEED(CeedQFunctionCreateInterior(ceed, 1, SWEBoundaryFlux_Dirichlet_HLLC, SWEBoundaryFlux_Dirichlet_HLLC_loc, qf));
+            PetscCall(CreateSWEQFunctionContext(ceed, config, &qf_context));
+            break;
           default:
-            PetscCheck(PETSC_FALSE, PETSC_COMM_WORLD, PETSC_ERR_USER, "Only RIEMANN_ROE Riemann solver support for SWE with no tracers");
+            PetscCheck(PETSC_FALSE, PETSC_COMM_WORLD, PETSC_ERR_USER,
+                       "Only RIEMANN_ROE and RIEMANN_HLLC Riemann solver support for SWE with no tracers");
             break;
         }
       } else {  // flow + tracers
@@ -327,8 +332,13 @@ static PetscErrorCode CreateBoundaryFluxQFunction(Ceed ceed, const RDyConfig con
             PetscCallCEED(CeedQFunctionCreateInterior(ceed, 1, SWEBoundaryFlux_Reflecting_Roe, SWEBoundaryFlux_Reflecting_Roe_loc, qf));
             PetscCall(CreateSWEQFunctionContext(ceed, config, &qf_context));
             break;
+          case RIEMANN_HLLC:
+            PetscCallCEED(CeedQFunctionCreateInterior(ceed, 1, SWEBoundaryFlux_Reflecting_HLLC, SWEBoundaryFlux_Reflecting_HLLC_loc, qf));
+            PetscCall(CreateSWEQFunctionContext(ceed, config, &qf_context));
+            break;
           default:
-            PetscCheck(PETSC_FALSE, PETSC_COMM_WORLD, PETSC_ERR_USER, "Only RIEMANN_ROE Riemann solver support for SWE with no tracers");
+            PetscCheck(PETSC_FALSE, PETSC_COMM_WORLD, PETSC_ERR_USER,
+                       "Only RIEMANN_ROE and RIEMANN_HLLC Riemann solver support for SWE with no tracers");
             break;
         }
       } else {  // flow + tracers
@@ -353,8 +363,13 @@ static PetscErrorCode CreateBoundaryFluxQFunction(Ceed ceed, const RDyConfig con
             PetscCallCEED(CeedQFunctionCreateInterior(ceed, 1, SWEBoundaryFlux_Outflow_Roe, SWEBoundaryFlux_Outflow_Roe_loc, qf));
             PetscCall(CreateSWEQFunctionContext(ceed, config, &qf_context));
             break;
+          case RIEMANN_HLLC:
+            PetscCallCEED(CeedQFunctionCreateInterior(ceed, 1, SWEBoundaryFlux_Outflow_HLLC, SWEBoundaryFlux_Outflow_HLLC_loc, qf));
+            PetscCall(CreateSWEQFunctionContext(ceed, config, &qf_context));
+            break;
           default:
-            PetscCheck(PETSC_FALSE, PETSC_COMM_WORLD, PETSC_ERR_USER, "Only RIEMANN_ROE Riemann solver support for SWE with no tracers");
+            PetscCheck(PETSC_FALSE, PETSC_COMM_WORLD, PETSC_ERR_USER,
+                       "Only RIEMANN_ROE and RIEMANN_HLLC Riemann solver support for SWE with no tracers");
             break;
         }
       } else {  // flow + tracers

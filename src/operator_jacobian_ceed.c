@@ -84,7 +84,8 @@ static PetscErrorCode CreateCeedJacobianOperator(Operator *op) {
   CeedOperator *flux_subs, *source_subs;
   PetscCallCEED(CeedOperatorCompositeGetSubList(op->ceed.flux, &flux_subs));
   PetscCallCEED(CeedOperatorCompositeGetSubList(op->ceed.source, &source_subs));
-  CeedOperator interior = flux_subs[0], source = source_subs[0];
+  const PetscBool is_hllc  = (PetscBool)(op->config->numerics.riemann == RIEMANN_HLLC);
+  CeedOperator    interior = flux_subs[0], source = source_subs[0];
 
   // count elements and COO entries
   CeedElemRestriction rstr_qL, rstr_qR, rstr_q;
@@ -144,7 +145,11 @@ static PetscErrorCode CreateCeedJacobianOperator(Operator *op) {
     PetscCallCEED(CeedElemRestrictionGetNumComponents(rstr_geom, &ncomp_geom));
     switch (op->config->physics.flow.well_balancing) {
       case WELL_BALANCING_HR:
-        PetscCall(CreateJacobianQFunction(ceed, op->config, SWEFluxJacobian_HydroRecon, SWEFluxJacobian_HydroRecon_loc, &qf));
+        if (is_hllc) {
+          PetscCall(CreateJacobianQFunction(ceed, op->config, SWEFluxJacobian_HydroRecon_HLLC, SWEFluxJacobian_HydroRecon_HLLC_loc, &qf));
+        } else {
+          PetscCall(CreateJacobianQFunction(ceed, op->config, SWEFluxJacobian_HydroRecon, SWEFluxJacobian_HydroRecon_loc, &qf));
+        }
         break;
       case WELL_BALANCING_AUGMENTED_ROE:
         PetscCall(CreateJacobianQFunction(ceed, op->config, SWEFluxJacobian_AugmentedRoe, SWEFluxJacobian_AugmentedRoe_loc, &qf));
@@ -193,14 +198,29 @@ static PetscErrorCode CreateCeedJacobianOperator(Operator *op) {
     CeedQFunction qf;
     switch (op->boundary_conditions[b].flow->type) {
       case CONDITION_DIRICHLET:
-        PetscCall(CreateJacobianQFunction(ceed, op->config, SWEBoundaryFluxJacobian_Dirichlet_Roe, SWEBoundaryFluxJacobian_Dirichlet_Roe_loc, &qf));
+        if (is_hllc) {
+          PetscCall(
+              CreateJacobianQFunction(ceed, op->config, SWEBoundaryFluxJacobian_Dirichlet_HLLC, SWEBoundaryFluxJacobian_Dirichlet_HLLC_loc, &qf));
+        } else {
+          PetscCall(CreateJacobianQFunction(ceed, op->config, SWEBoundaryFluxJacobian_Dirichlet_Roe, SWEBoundaryFluxJacobian_Dirichlet_Roe_loc, &qf));
+        }
         PetscCall(GetField(rsub, "q_dirichlet", &rstr_D, &qD));
         break;
       case CONDITION_REFLECTING:
-        PetscCall(CreateJacobianQFunction(ceed, op->config, SWEBoundaryFluxJacobian_Reflecting_Roe, SWEBoundaryFluxJacobian_Reflecting_Roe_loc, &qf));
+        if (is_hllc) {
+          PetscCall(
+              CreateJacobianQFunction(ceed, op->config, SWEBoundaryFluxJacobian_Reflecting_HLLC, SWEBoundaryFluxJacobian_Reflecting_HLLC_loc, &qf));
+        } else {
+          PetscCall(
+              CreateJacobianQFunction(ceed, op->config, SWEBoundaryFluxJacobian_Reflecting_Roe, SWEBoundaryFluxJacobian_Reflecting_Roe_loc, &qf));
+        }
         break;
       case CONDITION_CRITICAL_OUTFLOW:
-        PetscCall(CreateJacobianQFunction(ceed, op->config, SWEBoundaryFluxJacobian_Outflow_Roe, SWEBoundaryFluxJacobian_Outflow_Roe_loc, &qf));
+        if (is_hllc) {
+          PetscCall(CreateJacobianQFunction(ceed, op->config, SWEBoundaryFluxJacobian_Outflow_HLLC, SWEBoundaryFluxJacobian_Outflow_HLLC_loc, &qf));
+        } else {
+          PetscCall(CreateJacobianQFunction(ceed, op->config, SWEBoundaryFluxJacobian_Outflow_Roe, SWEBoundaryFluxJacobian_Outflow_Roe_loc, &qf));
+        }
         break;
       default:
         SETERRQ(PETSC_COMM_SELF, PETSC_ERR_SUP, "Unsupported boundary condition for the CEED analytic Jacobian");

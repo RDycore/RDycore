@@ -48,7 +48,11 @@ static PetscErrorCode CreateHRInteriorFluxQFunction(Ceed ceed, const RDyConfig c
     PetscCallCEED(CeedQFunctionCreateInterior(ceed, 1, SWEFlux_AugmentedRoe, SWEFlux_AugmentedRoe_loc, qf));
     PetscCall(CreateSWEQFunctionContext(ceed, config, &qf_context));
   } else if (num_tracers == 0) {  // flow only
-    PetscCallCEED(CeedQFunctionCreateInterior(ceed, 1, SWEFlux_HydroRecon_Roe, SWEFlux_HydroRecon_Roe_loc, qf));
+    if (config.numerics.riemann == RIEMANN_HLLC) {
+      PetscCallCEED(CeedQFunctionCreateInterior(ceed, 1, SWEFlux_HydroRecon_HLLC, SWEFlux_HydroRecon_HLLC_loc, qf));
+    } else {
+      PetscCallCEED(CeedQFunctionCreateInterior(ceed, 1, SWEFlux_HydroRecon_Roe, SWEFlux_HydroRecon_Roe_loc, qf));
+    }
     PetscCall(CreateSWEQFunctionContext(ceed, config, &qf_context));
   } else {  // flow + tracers
     PetscCallCEED(CeedQFunctionCreateInterior(ceed, 1, TracerFlux_HydroRecon_Roe, TracerFlux_HydroRecon_Roe_loc, qf));

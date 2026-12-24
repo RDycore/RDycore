@@ -1059,7 +1059,8 @@ static PetscErrorCode ValidateConfig(MPI_Comm comm, RDyConfig* config, PetscBool
                "Implicit temporal methods (beuler, cn, bdf) require physics.flow.source.method = fully_implicit");
     PetscCheck(config->physics.sediment.num_classes == 0 && !config->physics.salinity && !config->physics.heat, comm, PETSC_ERR_USER,
                "Implicit temporal methods currently support flow without tracers only (no sediment, salinity, or heat)");
-    PetscCheck(config->numerics.riemann == RIEMANN_ROE, comm, PETSC_ERR_USER, "Implicit temporal methods currently require riemann: roe");
+    PetscCheck(config->numerics.riemann == RIEMANN_ROE || config->numerics.riemann == RIEMANN_HLLC, comm, PETSC_ERR_USER,
+               "Implicit temporal methods currently require riemann: roe or hllc");
     PetscCheck(config->physics.flow.well_balancing != WELL_BALANCING_BS2002, comm, PETSC_ERR_USER,
                "Implicit temporal methods support well_balancing: none, hydrostatic_reconstruction or augmented_roe (not bradford_sanders_2002)");
     PetscCheck(config->physics.flow.augroe_positivity != AUGROE_POSITIVITY_DT, comm, PETSC_ERR_USER,
@@ -1071,9 +1072,12 @@ static PetscErrorCode ValidateConfig(MPI_Comm comm, RDyConfig* config, PetscBool
     PetscCheck(config->physics.flow.source.method != SOURCE_FULLY_IMPLICIT, comm, PETSC_ERR_USER,
                "physics.flow.source.method = fully_implicit requires an implicit temporal method (beuler, cn, bdf)");
   }
-  if (config->numerics.riemann != RIEMANN_ROE && config->numerics.riemann != RIEMANN_UPWIND_ROE) {
-    PetscCheck(PETSC_FALSE, comm, PETSC_ERR_USER,
-               "Only the roe riemann solver (ROE) and upwinded roe riemann solver (UPWIND_ROE) are currently implemented.");
+  if (config->numerics.riemann == RIEMANN_HLLC) {
+    PetscCheck(config->physics.flow.well_balancing == WELL_BALANCING_HR, comm, PETSC_ERR_USER,
+               "The hllc riemann solver requires physics.flow.well_balancing: hydrostatic_reconstruction");
+    PetscCheck(config->physics.sediment.num_classes == 0 && !config->physics.salinity && !config->physics.heat, comm, PETSC_ERR_USER,
+               "The hllc riemann solver is only implemented for flow without tracers (no sediment, salinity, or heat)");
+    PetscCheck(!config->numerics.second_order, comm, PETSC_ERR_USER, "The hllc riemann solver requires first-order spatial reconstruction");
   }
 
   PetscCheck(strlen(config->grid.file), comm, PETSC_ERR_USER, "grid.file not specified!");
@@ -1920,7 +1924,7 @@ static const char* TemporalString(RDyNumericsTemporal method) {
 }
 
 static const char* RiemannString(RDyNumericsRiemann solver) {
-  static const char* strings[2] = {"roe", "hllc"};
+  static const char* strings[3] = {"roe", "upwind_roe", "hllc"};
   return strings[solver];
 }
 

@@ -1,6 +1,9 @@
 #ifndef SWE_ROE_FLUX_PETSC_H
 #define SWE_ROE_FLUX_PETSC_H
 
+#include <private/rdyconfigimpl.h>
+
+#include "swe_hllc_flux_petsc.h"
 #include "swe_types_petsc.h"
 
 // silence unused function warnings
@@ -131,12 +134,12 @@ static PetscErrorCode ComputeSWERoeFlux(RiemannStateData *datal, RiemannStateDat
   PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-/// Roe flux of one edge with a continuous dry switch (implicit methods). The Roe averages contain
+/// Roe or HLLC flux of one edge with a continuous dry switch (implicit methods). Both solvers contain
 /// sqrt(h), so the flux has an infinite slope as a depth goes to zero; under hydrostatic
 /// reconstruction a wet cell whose surface reaches a higher neighbour's bed has h* -> 0 on that
 /// edge, and Newton's method stalls at the corner. A side whose depth lies in (tiny_h, h_wet) is
-/// evaluated both as it is and with zero depth (keeping its velocity, which the Roe solver's entropy
-/// fix uses even at h = 0, as for h* = 0 without the band), and the fluxes are combined with the
+/// evaluated both as it is and with zero depth (keeping its velocity, which the Riemann solver
+/// uses even at h = 0, as for h* = 0 without the band), and the fluxes are combined with the
 /// smoothstep wetness weights w_L, w_R (as SWEAugmentedRoeWetness; w = 0 at or below tiny_h):
 ///   F = w_L w_R F(L, R) + w_L (1 - w_R) F(L, 0) + (1 - w_L) w_R F(0, R),   F(0, 0) = 0.
 /// Callers must apply it to every edge with a depth below h_wet (including depths <= tiny_h).
@@ -147,9 +150,9 @@ static inline PetscReal RoeDryBandWetness(const PetscReal h, const PetscReal tin
   return s * s * (3.0 - 2.0 * s);
 }
 
-static inline PetscErrorCode ComputeSWERoeFluxBlendedPointwise(PetscReal hl, PetscReal ul, PetscReal vl, PetscReal hr, PetscReal ur, PetscReal vr,
-                                                        PetscReal sn, PetscReal cn, PetscReal tiny_h, PetscReal h_wet, PetscReal flux[3],
-                                                        PetscReal *amax) {
+static inline PetscErrorCode ComputeSWEFluxBlendedPointwise(RDyNumericsRiemann riemann, PetscReal hl, PetscReal ul, PetscReal vl, PetscReal hr,
+                                                            PetscReal ur, PetscReal vr, PetscReal sn, PetscReal cn, PetscReal tiny_h, PetscReal h_wet,
+                                                            PetscReal flux[3], PetscReal *amax) {
   PetscFunctionBeginUser;
   PetscReal wl = RoeDryBandWetness(hl, tiny_h, h_wet), wr = RoeDryBandWetness(hr, tiny_h, h_wet);
   for (PetscInt j = 0; j < 3; j++) flux[j] = 0.0;
@@ -160,10 +163,11 @@ static inline PetscErrorCode ComputeSWERoeFluxBlendedPointwise(PetscReal hl, Pet
       if (weight == 0.0 || (a && b)) continue;
       PetscReal        h_l = a ? 0.0 : hl, u_l = ul, v_l = vl;
       PetscReal        h_r = b ? 0.0 : hr, u_r = ur, v_r = vr;
-      PetscReal        f[3], am;
+      PetscReal        f[3] = {0.0, 0.0, 0.0}, am = 0.0;
       RiemannStateData sl = {.num_states = 1, .h = &h_l, .u = &u_l, .v = &v_l};
       RiemannStateData sr = {.num_states = 1, .h = &h_r, .u = &u_r, .v = &v_r};
-      PetscCall(ComputeSWERoeFlux(&sl, &sr, &sn, &cn, f, &am));
+      if (riemann == RIEMANN_HLLC) PetscCall(ComputeSWEHLLCFlux(&sl, &sr, &sn, &cn, tiny_h, f, &am));
+      else PetscCall(ComputeSWERoeFlux(&sl, &sr, &sn, &cn, f, &am));
       for (PetscInt j = 0; j < 3; j++) flux[j] += weight * f[j];
       *amax = PetscMax(*amax, am);
     }

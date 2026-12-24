@@ -56,6 +56,8 @@ CEED_QFUNCTION_HELPER int TracerFlux(void *ctx, CeedInt Q, const CeedScalar *con
         case RIEMANN_FLUX_UPWIND_ROE:
           TracerRiemannFlux_UpwindRoe(gravity, tiny_h, qL, qR, geom[0][i], geom[1][i], flow_ndof, tracer_ndof, flux, &amax);
           break;
+        default:
+          return 1;
       }
       for (CeedInt j = 0; j < tot_ndof; j++) {
         cell_L[j][i]     = flux[j] * geom[2][i];
@@ -120,6 +122,8 @@ CEED_QFUNCTION_HELPER int TracerBoundaryFlux_Dirichlet(void *ctx, CeedInt Q, con
         case RIEMANN_FLUX_UPWIND_ROE:
           TracerRiemannFlux_UpwindRoe(gravity, tiny_h, qL, qR, geom[0][i], geom[1][i], flow_ndof, tracer_ndof, flux, &amax);
           break;
+        default:
+          return 1;
       }
       for (CeedInt j = 0; j < tot_ndof; j++) {
         cell_L[j][i]     = flux[j] * geom[2][i];
@@ -184,6 +188,8 @@ CEED_QFUNCTION_HELPER int TracerBoundaryFlux_Reflecting(void *ctx, CeedInt Q, co
         case RIEMANN_FLUX_UPWIND_ROE:
           TracerRiemannFlux_UpwindRoe(gravity, tiny_h, qL, qR, sn, cn, flow_ndof, tracer_ndof, flux, &amax);
           break;
+        default:
+          return 1;
       }
       for (CeedInt j = 0; j < tot_ndof; j++) {
         cell_L[j][i] = flux[j] * geom[2][i];

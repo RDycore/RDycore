@@ -57,6 +57,9 @@ PetscErrorCode ComputeSWEJacobianHost(Operator *op, Vec u_local, Mat J) {
   PetscCheck(wb == WELL_BALANCING_NONE || wb == WELL_BALANCING_HR || wb == WELL_BALANCING_AUGMENTED_ROE, PETSC_COMM_SELF, PETSC_ERR_SUP,
              "The analytic Jacobian supports well_balancing none, hydrostatic_reconstruction and augmented_roe");
 
+  // Riemann solver of the interior (HR) and boundary fluxes
+  const RiemannFluxType flux_type = (op->config->numerics.riemann == RIEMANN_HLLC) ? RIEMANN_FLUX_HLLC : RIEMANN_FLUX_ROE;
+
   // cell bed elevations used by HR and augmented Roe (same as their residual operators)
   PetscReal *zc;
   PetscCall(PetscCalloc1(mesh->num_cells, &zc));
@@ -86,7 +89,8 @@ PetscErrorCode ComputeSWEJacobianHost(Operator *op, Vec u_local, Mat J) {
     PetscReal GL[3], GR[3], Jb[4][3][3], sn = edges->sn[edge_id], cn = edges->cn[edge_id];
     switch (op->config->physics.flow.well_balancing) {
       case WELL_BALANCING_HR:
-        SWEEdgeFluxJacobian_HydroRecon(gravity, tiny_h, h_anuga, qL, qR, zc[l], zc[r], sn, cn, op->config->physics.flow.hr_h_wet, GL, GR, Jb);
+        SWEEdgeFluxJacobian_HydroRecon(flux_type, gravity, tiny_h, h_anuga, qL, qR, zc[l], zc[r], sn, cn, op->config->physics.flow.hr_h_wet, GL, GR,
+                                       Jb);
         break;
       case WELL_BALANCING_AUGMENTED_ROE:
         SWEEdgeFluxJacobian_AugmentedRoe(gravity, tiny_h, h_anuga, qL, qR, zc[l], zc[r], sn, cn, op->config->physics.flow.augroe_positivity,
@@ -158,7 +162,7 @@ PetscErrorCode ComputeSWEJacobianHost(Operator *op, Vec u_local, Mat J) {
       if (!active) continue;
 
       PetscReal flux[3], dFL[3][3], dFR[3][3], dFtot[3][3], amax;
-      SWERiemannFluxJacobian_Roe(gravity, tiny_h, h_anuga, qL, qR, sn, cn, flux, dFL, dFR, &amax);
+      SWERiemannFluxJacobian(flux_type, gravity, tiny_h, h_anuga, qL, qR, sn, cn, flux, dFL, dFR, &amax);
       SWEBoundaryFluxTotalJacobian(dFL, dFR, dqR_dqL, dFtot);
       if (bc.flow->type == CONDITION_CRITICAL_OUTFLOW) {
         // F = w(h, q) F_crit: dF = w dF_crit + F_crit (dw/dq_L)^T (SWECriticalOutflowWeight)

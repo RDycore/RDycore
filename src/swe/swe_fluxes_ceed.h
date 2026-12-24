@@ -36,11 +36,9 @@ CEED_QFUNCTION_HELPER CeedScalar ComputeDhv(CeedScalar zv_beg, CeedScalar zv_end
 
 // supported Riemann solver types
 #include "swe_critical_outflow_ceed.h"
+#include "swe_hllc_flux_ceed.h"
+#include "swe_riemann_flux_type_ceed.h"
 #include "swe_roe_flux_ceed.h"
-#ifndef RIEMANN_FLUX_TYPE_DEFINED
-#define RIEMANN_FLUX_TYPE_DEFINED
-typedef enum { RIEMANN_FLUX_ROE, RIEMANN_FLUX_UPWIND_ROE } RiemannFluxType;
-#endif
 
 // SWE interior flux operator Q-function
 CEED_QFUNCTION_HELPER int SWEFlux(void *ctx, CeedInt Q, const CeedScalar *const in[], CeedScalar *const out[], RiemannFluxType flux_type) {
@@ -132,6 +130,9 @@ CEED_QFUNCTION_HELPER int SWEBoundaryFlux_Dirichlet(void *ctx, CeedInt Q, const 
         case RIEMANN_FLUX_ROE:
           SWERiemannFlux_Roe(gravity, tiny_h, h_anuga, qL, qR, geom[0][i], geom[1][i], dhv, flux, &amax);
           break;
+        case RIEMANN_FLUX_HLLC:
+          SWERiemannFlux_HLLC(gravity, tiny_h, h_anuga, qL, qR, geom[0][i], geom[1][i], flux, &amax);
+          break;
         default:
           return 1;
       }
@@ -153,6 +154,10 @@ CEED_QFUNCTION_HELPER int SWEBoundaryFlux_Dirichlet(void *ctx, CeedInt Q, const 
 
 CEED_QFUNCTION(SWEBoundaryFlux_Dirichlet_Roe)(void *ctx, CeedInt Q, const CeedScalar *const in[], CeedScalar *const out[]) {
   return SWEBoundaryFlux_Dirichlet(ctx, Q, in, out, RIEMANN_FLUX_ROE);
+}
+
+CEED_QFUNCTION(SWEBoundaryFlux_Dirichlet_HLLC)(void *ctx, CeedInt Q, const CeedScalar *const in[], CeedScalar *const out[]) {
+  return SWEBoundaryFlux_Dirichlet(ctx, Q, in, out, RIEMANN_FLUX_HLLC);
 }
 
 // SWE boundary flux operator Q-function (reflecting condition)
@@ -188,6 +193,9 @@ CEED_QFUNCTION_HELPER int SWEBoundaryFlux_Reflecting(void *ctx, CeedInt Q, const
         case RIEMANN_FLUX_ROE:
           SWERiemannFlux_Roe(gravity, tiny_h, h_anuga, qL, qR, sn, cn, dhv, flux, &amax);
           break;
+        case RIEMANN_FLUX_HLLC:
+          SWERiemannFlux_HLLC(gravity, tiny_h, h_anuga, qL, qR, sn, cn, flux, &amax);
+          break;
         default:
           return 1;
       }
@@ -209,6 +217,10 @@ CEED_QFUNCTION_HELPER int SWEBoundaryFlux_Reflecting(void *ctx, CeedInt Q, const
 
 CEED_QFUNCTION(SWEBoundaryFlux_Reflecting_Roe)(void *ctx, CeedInt Q, const CeedScalar *const in[], CeedScalar *const out[]) {
   return SWEBoundaryFlux_Reflecting(ctx, Q, in, out, RIEMANN_FLUX_ROE);
+}
+
+CEED_QFUNCTION(SWEBoundaryFlux_Reflecting_HLLC)(void *ctx, CeedInt Q, const CeedScalar *const in[], CeedScalar *const out[]) {
+  return SWEBoundaryFlux_Reflecting(ctx, Q, in, out, RIEMANN_FLUX_HLLC);
 }
 
 // SWE boundary flux operator Q-function (outflow condition)
@@ -247,6 +259,9 @@ CEED_QFUNCTION_HELPER int SWEBoundaryFlux_Outflow(void *ctx, CeedInt Q, const Ce
         case RIEMANN_FLUX_ROE:
           SWERiemannFlux_Roe(gravity, tiny_h, h_anuga, qL, qR, sn, cn, dhv, flux, &amax);
           break;
+        case RIEMANN_FLUX_HLLC:
+          SWERiemannFlux_HLLC(gravity, tiny_h, h_anuga, qL, qR, sn, cn, flux, &amax);
+          break;
         default:
           return 1;
       }
@@ -271,6 +286,10 @@ CEED_QFUNCTION_HELPER int SWEBoundaryFlux_Outflow(void *ctx, CeedInt Q, const Ce
 
 CEED_QFUNCTION(SWEBoundaryFlux_Outflow_Roe)(void *ctx, CeedInt Q, const CeedScalar *const in[], CeedScalar *const out[]) {
   return SWEBoundaryFlux_Outflow(ctx, Q, in, out, RIEMANN_FLUX_ROE);
+}
+
+CEED_QFUNCTION(SWEBoundaryFlux_Outflow_HLLC)(void *ctx, CeedInt Q, const CeedScalar *const in[], CeedScalar *const out[]) {
+  return SWEBoundaryFlux_Outflow(ctx, Q, in, out, RIEMANN_FLUX_HLLC);
 }
 
 #pragma GCC diagnostic   pop

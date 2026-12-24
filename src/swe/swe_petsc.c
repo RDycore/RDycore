@@ -4,6 +4,7 @@
 
 #include "swe_augmented_roe_flux_petsc.h"
 #include "swe_critical_outflow_ceed.h"
+#include "swe_hllc_flux_petsc.h"
 #include "swe_roe_flux_petsc.h"
 
 static PetscErrorCode CreateRiemannStateData(PetscInt num_states, RiemannStateData *data) {
@@ -579,6 +580,9 @@ static PetscErrorCode ApplyBoundaryFlux(void *context, PetscOperatorFields field
     case RIEMANN_ROE:
       PetscCall(ComputeSWERoeFlux(datal, datar, data_edge->sn, data_edge->cn, boundary_fluxes_ptr, data_edge->amax));
       break;
+    case RIEMANN_HLLC:
+      PetscCall(ComputeSWEHLLCFlux(datal, datar, data_edge->sn, data_edge->cn, tiny_h, boundary_fluxes_ptr, data_edge->amax));
+      break;
     default:
       PetscCheck(PETSC_FALSE, comm, PETSC_ERR_USER, "Unsupported Riemann solver");
   }
@@ -1078,7 +1082,7 @@ static PetscErrorCode ApplyInteriorFluxHR(void *context, PetscOperatorFields fie
   const PetscReal *zc      = op->zc;
 
   // For each internal edge, perform hydrostatic reconstruction and compute the
-  // Roe flux on the reconstructed states.
+  // Riemann flux on the reconstructed states.
   for (PetscInt e = 0; e < mesh->num_internal_edges; e++) {
     PetscInt edge_id = edges->internal_edge_ids[e];
     PetscInt l       = edges->cell_ids[2 * edge_id];
@@ -1110,7 +1114,7 @@ static PetscErrorCode ApplyInteriorFluxHR(void *context, PetscOperatorFields fie
     PetscReal uR      = (h_R > tiny_h) ? hu_R * h_R / denom_R : 0.0;
     PetscReal vR      = (h_R > tiny_h) ? hv_R * h_R / denom_R : 0.0;
 
-    // set reconstructed states for the Roe solver
+    // set reconstructed states for the Riemann solver
     datal->h[e] = hL_rec;
     datal->u[e] = uL;
     datal->v[e] = vL;
@@ -1124,17 +1128,20 @@ static PetscErrorCode ApplyInteriorFluxHR(void *context, PetscOperatorFields fie
     case RIEMANN_ROE:
       PetscCall(ComputeSWERoeFlux(datal, datar, sn_vec_int, cn_vec_int, flux_vec_int, amax_vec_int));
       break;
+    case RIEMANN_HLLC:
+      PetscCall(ComputeSWEHLLCFlux(datal, datar, sn_vec_int, cn_vec_int, tiny_h, flux_vec_int, amax_vec_int));
+      break;
     default:
       PetscCheck(PETSC_FALSE, comm, PETSC_ERR_USER, "Unsupported Riemann solver");
   }
 
-  // continuous dry switch: on edges with a reconstructed depth in the dry band, blend the Roe flux
+  // continuous dry switch: on edges with a reconstructed depth in the dry band, blend the Riemann flux
   if (op->h_wet > tiny_h) {
     for (PetscInt e = 0; e < mesh->num_internal_edges; e++) {
       PetscReal hl = datal->h[e], hr = datar->h[e];
       if (!(hl < op->h_wet || hr < op->h_wet) || !(hl > tiny_h || hr > tiny_h)) continue;
-      PetscCall(ComputeSWERoeFluxBlendedPointwise(hl, datal->u[e], datal->v[e], hr, datar->u[e], datar->v[e], sn_vec_int[e], cn_vec_int[e], tiny_h,
-                                                  op->h_wet, &flux_vec_int[3 * e], &amax_vec_int[e]));
+      PetscCall(ComputeSWEFluxBlendedPointwise(op->riemann, hl, datal->u[e], datal->v[e], hr, datar->u[e], datar->v[e], sn_vec_int[e], cn_vec_int[e],
+                                               tiny_h, op->h_wet, &flux_vec_int[3 * e], &amax_vec_int[e]));
     }
   }
 
@@ -1178,7 +1185,7 @@ static PetscErrorCode ApplyInteriorFluxHR(void *context, PetscOperatorFields fie
           else courant_num_diags->global_cell_id = cells->global_ids[r];
         }
 
-        // accumulate Roe fluxes
+        // accumulate Riemann fluxes
         for (PetscInt i_dof = 0; i_dof < n_dof; i_dof++) {
           if (cells->is_owned[l]) {
             PetscInt lo = cells->local_to_owned[l];

@@ -357,7 +357,7 @@ endforeach()
 
 # Implicit (backward Euler) dam breaks over dry (Ritter) and wet (Stoker) beds at
 # dt = 0.1 s (front CFL ~ 2.5, 5x the explicit test's dt) for plain Roe, hydrostatic
-# reconstruction and augmented Roe, checked against the analytic solutions
+# reconstruction (with the Roe and HLLC fluxes) and augmented Roe, checked against the analytic solutions
 # (relative L1 depth error, h >= 0). The moving wet/dry front needs the ANUGA
 # velocity desingularization (h_anuga_reg_parameter > 0) for Newton to converge
 # at CFL > 1, which implicit runs get by default (1e-3); the inputs are
@@ -369,12 +369,16 @@ foreach(case dry wet)
     set(h_right 0.1)
   endif()
   file(READ ${CMAKE_CURRENT_SOURCE_DIR}/dam_break_${case}.yaml yaml_contents)
-  foreach(wb none hydrostatic_reconstruction augmented_roe)
+  foreach(wb none hydrostatic_reconstruction hydrostatic_reconstruction_hllc augmented_roe)
     foreach(np 1 2)
       foreach(config basic ceed)
         set(test_name swe_implicit_dam_break_${case}_${wb}_np_${np}_${config})
         set(output_dir output_${test_name})
-        string(REPLACE "well_balancing: augmented_roe" "well_balancing: ${wb}" test_yaml "${yaml_contents}")
+        string(REGEX REPLACE "_hllc$" "" well_balancing ${wb})
+        string(REPLACE "well_balancing: augmented_roe" "well_balancing: ${well_balancing}" test_yaml "${yaml_contents}")
+        if (wb MATCHES "_hllc$")
+          string(REPLACE "riemann: roe" "riemann: hllc" test_yaml "${test_yaml}")
+        endif()
         string(REPLACE "temporal: euler" "temporal: beuler" test_yaml "${test_yaml}")
         string(REPLACE "stop_n: 300" "stop_n: 60" test_yaml "${test_yaml}")
         string(REPLACE "output_interval: 300" "output_interval: 60" test_yaml "${test_yaml}")
@@ -446,6 +450,12 @@ file(COPY
      ${CMAKE_CURRENT_SOURCE_DIR}/mms_implicit_jacobian_check_augroe.yaml
      ${MESH_DIR}/mms_triangles_dx1.exo
      DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
+# the HLLC inputs differ from the hydrostatic-reconstruction ones in the Riemann solver only
+foreach(name mms_implicit_spacetime_beuler_hr mms_implicit_jacobian_check_hr)
+  file(READ ${CMAKE_CURRENT_SOURCE_DIR}/${name}.yaml yaml_contents)
+  string(REGEX REPLACE "riemann *: roe" "riemann: hllc" test_yaml "${yaml_contents}")
+  file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/${name}_hllc.yaml "${test_yaml}")
+endforeach()
 foreach(np 1 2)
   foreach(config basic ceed)
     foreach(method beuler cn bdf)
@@ -457,8 +467,8 @@ foreach(np 1 2)
   endforeach()
   add_test(swe_implicit_jacobian_ceed_vs_host_np_${np} ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${mms_c_driver}
            mms_implicit_jacobian_check.yaml -ceed /cpu/self -rdy_jacobian_compare)
-  # hydrostatic reconstruction and augmented Roe interior fluxes
-  foreach(wb hr augroe)
+  # hydrostatic reconstruction (Roe and HLLC) and augmented Roe interior fluxes
+  foreach(wb hr hr_hllc augroe)
     foreach(config basic ceed)
       add_test(swe_implicit_mms_spacetime_beuler_${wb}_c_np_${np}_${config} ${MPIEXEC} ${MPIEXEC_FLAGS} -n ${np} ${mms_c_driver}
                mms_implicit_spacetime_beuler_${wb}.yaml ${${config}_args})
@@ -470,16 +480,20 @@ endforeach()
 
 # Implicit (backward Euler, 4 steps of 0.25 s) lake at rest over a smooth bump,
 # submerged and as an island with a still shoreline, for hydrostatic
-# reconstruction and augmented Roe: the state must be preserved to round-off.
-# The inputs are generated from the explicit lake-at-rest YAML files.
+# reconstruction (with the Roe and HLLC fluxes) and augmented Roe: the state must
+# be preserved to round-off. The inputs are generated from the explicit lake-at-rest YAML files.
 foreach(case submerged island)
   file(READ ${CMAKE_CURRENT_SOURCE_DIR}/lake_at_rest_tris_${case}.yaml yaml_contents)
-  foreach(wb hydrostatic_reconstruction augmented_roe)
+  foreach(wb hydrostatic_reconstruction hydrostatic_reconstruction_hllc augmented_roe)
     foreach(np 1 2)
       foreach(config basic ceed)
         set(test_name swe_implicit_lake_at_rest_tris_${case}_${wb}_np_${np}_${config})
         set(output_dir output_${test_name})
-        string(REPLACE "well_balancing: augmented_roe" "well_balancing: ${wb}" test_yaml "${yaml_contents}")
+        string(REGEX REPLACE "_hllc$" "" well_balancing ${wb})
+        string(REPLACE "well_balancing: augmented_roe" "well_balancing: ${well_balancing}" test_yaml "${yaml_contents}")
+        if (wb MATCHES "_hllc$")
+          string(REPLACE "riemann: roe" "riemann: hllc" test_yaml "${test_yaml}")
+        endif()
         string(REPLACE "temporal: euler" "temporal: beuler" test_yaml "${test_yaml}")
         string(REPLACE "stop_n: 200" "stop_n: 4" test_yaml "${test_yaml}")
         string(REPLACE "output_interval: 200" "output_interval: 4" test_yaml "${test_yaml}")
