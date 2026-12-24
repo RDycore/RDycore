@@ -651,10 +651,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#temperature_conditions" class="md-nav__link">
+  <a href="#heat_conditions" class="md-nav__link">
     <span class="md-ellipsis">
       
-        temperature_conditions
+        heat_conditions
       
     </span>
   </a>
@@ -1502,6 +1502,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../theory/heat.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Heat Transport and Atmospheric Coupling
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1734,10 +1762,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#temperature_conditions" class="md-nav__link">
+  <a href="#heat_conditions" class="md-nav__link">
     <span class="md-ellipsis">
       
-        temperature_conditions
+        heat_conditions
       
     </span>
   </a>
@@ -1836,15 +1864,15 @@ broad categories:</p>
 <li><strong>Initial and boundary conditions, source terms</strong><ul>
 <li><a href="input.html#initial_conditions">initial_conditions</a>: associates initial
   conditions (as defined in <code>flow_conditions</code>, <code>sediment_conditions</code>, <code>salinity_conditions</code>,
-  and/or <code>temperature_conditions</code>) with specific regions defined in the <code>regions</code>
+  and/or <code>heat_conditions</code>) with specific regions defined in the <code>regions</code>
   section</li>
 <li><a href="input.html#sources">sources</a>: associates source contributions
   (as defined in <code>flow_conditions</code>, <code>sediment_conditions</code>, <code>salinity_conditions</code>,
-  and/or <code>temperature_conditions</code>) with specific regions defined in the <code>regions</code>
+  and/or <code>heat_conditions</code>) with specific regions defined in the <code>regions</code>
   section</li>
 <li><a href="input.html#boundary_conditions">boundary_conditions</a>: associates boundary
   conditions (as defined in <code>flow_conditions</code>, <code>sediment_conditions</code>, <code>salinity_conditions</code>,
-  and/or <code>temperature_conditions</code>) with specific boundaries defined in the
+  and/or <code>heat_conditions</code>) with specific boundaries defined in the
   <code>boundaries</code> section</li>
 <li><a href="input.html#flow_conditions">flow_conditions</a>: defines flow-related
   parameters that can be used to specify initial/boundary conditions and
@@ -1855,7 +1883,7 @@ broad categories:</p>
 <li><a href="input.html#salinity_conditions">salinity_conditions</a>: defines salinity-related
   parameters that can be used to specify initial/boundary conditions and
   sources</li>
-<li><a href="input.html#salinity_conditions">temperature_conditions</a>: defines salinity-related
+<li><a href="input.html#heat_conditions">heat_conditions</a>: defines heat-related
   parameters that can be used to specify initial/boundary conditions and
   sources</li>
 </ul>
@@ -1984,7 +2012,7 @@ Sections that can be overridden in an ensemble member are:</p>
 <li><a href="input.html#flow_conditions"><code>flow_conditions</code></a></li>
 <li><a href="input.html#sediment_conditions"><code>sediment_conditions</code></a></li>
 <li><a href="input.html#salinity_conditions"><code>salinity_conditions</code></a></li>
-<li><a href="input.html#temperature_conditions"><code>temperature_conditions</code></a></li>
+<li><a href="input.html#heat_conditions"><code>heat_conditions</code></a></li>
 </ul>
 <p>The example above redefines the Manning coefficient of the <code>smooth</code>
 <a href="input.html#materials">material</a> defined elsewhere in the file. In plain language,
@@ -2449,8 +2477,33 @@ the association between the two is made clear by the <code>region</code> and <co
 parameters in each entry. A region is understood to be completely filled with
 the material with which it is associated--the relationship between regions and
 materials is necessarily 1:1.</p>
-<h2 id="temperature_conditions"><code>temperature_conditions</code></h2>
-<p><strong>Coming soon!</strong></p>
+<h2 id="heat_conditions"><code>heat_conditions</code></h2>
+<div class="highlight"><pre><span></span><code><span class="nt">heat_conditions</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">placeholder_heat_ic</span>
+<span class="w">    </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">dirichlet</span>
+<span class="w">    </span><span class="nt">water_temperature</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.0</span><span class="w">        </span><span class="c1"># water surface temperature (°C)</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">placeholder_heat_source</span>
+<span class="w">    </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">dirichlet</span>
+<span class="w">    </span><span class="nt">water_temperature</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.0</span><span class="w">        </span><span class="c1"># water surface temperature (°C)</span>
+<span class="w">    </span><span class="nt">downwelling_shortwave</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.0</span><span class="w">    </span><span class="c1"># downwelling shortwave radiation (W/m²)</span>
+<span class="w">    </span><span class="nt">downwelling_longwave</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.0</span><span class="w">     </span><span class="c1"># downwelling longwave radiation (W/m²)</span>
+<span class="w">    </span><span class="nt">wind_speed</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.0</span><span class="w">               </span><span class="c1"># wind speed (m/s)</span>
+<span class="w">    </span><span class="nt">air_temperature</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.0</span><span class="w">          </span><span class="c1"># air temperature (°C)</span>
+</code></pre></div>
+<p>The <code>heat_conditions</code> section defines named heat conditions that can be
+referenced from <code>initial_conditions</code>, <code>sources</code>, and <code>boundary_conditions</code>.
+Each entry has the following fields:</p>
+<ul>
+<li><code>name</code>: a unique name identifying this condition</li>
+<li><code>type</code>: the condition type (e.g., <code>dirichlet</code>)</li>
+<li><code>water_temperature</code>: water surface temperature (°C). Required for initial conditions.</li>
+<li><code>downwelling_shortwave</code>: downwelling shortwave radiation flux (W/m²). Used for source conditions.</li>
+<li><code>downwelling_longwave</code>: downwelling longwave radiation flux (W/m²). Used for source conditions.</li>
+<li><code>wind_speed</code>: wind speed (m/s). Used for source conditions.</li>
+<li><code>air_temperature</code>: air temperature (°C). Used for source conditions.</li>
+</ul>
+<p>All sub-fields except <code>water_temperature</code> are optional and primarily meaningful
+for source conditions providing atmospheric forcing.</p>
 <h2 id="time"><code>time</code></h2>
 <div class="highlight"><pre><span></span><code><span class="nt">time</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">date</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2025-02-01-11:10:02</span>
