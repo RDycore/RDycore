@@ -343,11 +343,15 @@ static PetscErrorCode WriteXDMFXMFData(RDy rdy, PetscInt step, PetscReal time, c
   FILE *fp;
   PetscCall(PetscFOpen(rdy->comm, xmf_name, "w", &fp));
 
-  // open the HDF5 file so we can extract some information from it
-  hid_t h5_file = H5Fopen(h5_name, H5F_ACC_RDONLY, H5P_DEFAULT);
-  PetscCheck(h5_file != H5I_INVALID_HID, rdy->comm, PETSC_ERR_USER, "Could not open HDF5 output file %s", h5_name);
-
-  H5Fclose(h5_file);
+  // Check on the first process only that the HDF5 file exists. Opening it with HDF5 on every process can fail on a
+  // parallel file system, where a process may briefly see an outdated file size after the collective write.
+  PetscMPIInt rank;
+  PetscCallMPI(MPI_Comm_rank(rdy->comm, &rank));
+  if (rank == 0) {
+    PetscBool h5_exists;
+    PetscCall(PetscTestFile(h5_name, 'r', &h5_exists));
+    PetscCheck(h5_exists, PETSC_COMM_SELF, PETSC_ERR_FILE_OPEN, "Could not find HDF5 output file %s", h5_name);
+  }
 
   // determine the "base name" for the HDF5 file (which excludes its directory),
   // since the XMF and H5 files should be in the same directory
